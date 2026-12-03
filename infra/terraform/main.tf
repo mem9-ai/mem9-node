@@ -295,30 +295,41 @@ resource "aws_lb_listener" "https" {
   ssl_policy        = "ELBSecurityPolicy-TLS13-1-2-Res-PQ-2025-09"
 
   default_action {
-    type = var.maintenance_mode ? "fixed-response" : "forward"
+    type = "forward"
 
-    dynamic "forward" {
-      for_each = var.maintenance_mode ? [] : [1]
-      content {
-        target_group {
-          arn    = aws_lb_target_group.api.arn
-          weight = 1
-        }
+    forward {
+      target_group {
+        arn    = aws_lb_target_group.api.arn
+        weight = 1
+      }
 
-        stickiness {
-          enabled  = false
-          duration = 3600
-        }
+      stickiness {
+        enabled  = false
+        duration = 3600
       }
     }
+  }
+}
 
-    dynamic "fixed_response" {
-      for_each = var.maintenance_mode ? [1] : []
-      content {
-        content_type = "application/json"
-        message_body = "{\"error\":\"maintenance\",\"message\":\"Temporarily unavailable. Please try again later.\"}"
-        status_code  = "503"
-      }
+# Keep the default target association: ECS rejects service updates if a
+# fixed-response default action leaves its target group detached from the ALB.
+resource "aws_lb_listener_rule" "maintenance" {
+  count        = local.deployment_enabled && var.maintenance_mode ? 1 : 0
+  listener_arn = aws_lb_listener.https[0].arn
+  priority     = 1
+
+  action {
+    type = "fixed-response"
+    fixed_response {
+      content_type = "application/json"
+      message_body = "{\"error\":\"maintenance\",\"message\":\"Temporarily unavailable. Please try again later.\"}"
+      status_code  = "503"
+    }
+  }
+
+  condition {
+    path_pattern {
+      values = ["/*"]
     }
   }
 }

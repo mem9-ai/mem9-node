@@ -96,8 +96,10 @@ keys are `provision_encrypted_storage`, `use_encrypted_storage`,
 `worker_desired_count`. Keep the secret aligned with each applied infrastructure
 phase, and prevent concurrent application releases during the migration.
 
-`maintenance_mode=true` returns HTTPS 503 at the ALB without forwarding new
-requests. It does not stop existing work; set task counts to zero only after
+`maintenance_mode=true` installs a priority-1 catch-all HTTPS 503 rule at the ALB
+without forwarding new requests. The default forward action remains associated
+with the target group so ECS can update stopped services during maintenance.
+It does not stop existing work; set task counts to zero only after
 draining and checking active jobs. Retain HTTPS, network isolation and original
 stores. After validation, restore the recorded task counts while ingress is
 still closed, verify private readiness, then set `maintenance_mode=false`.

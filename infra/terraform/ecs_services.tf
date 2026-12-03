@@ -18,7 +18,8 @@ resource "aws_ecs_service" "api" {
   }
 
   depends_on = [
-    aws_lb_listener.https
+    aws_lb_listener.https,
+    aws_lb_listener_rule.maintenance
   ]
 }
 

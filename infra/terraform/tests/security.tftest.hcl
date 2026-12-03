@@ -23,6 +23,9 @@ mock_provider "aws" {
   mock_resource "aws_lb_target_group" {
     defaults = { arn = "arn:aws:elasticloadbalancing:ap-southeast-1:123456789012:targetgroup/test/1234567890123456" }
   }
+  mock_resource "aws_lb_listener" {
+    defaults = { arn = "arn:aws:elasticloadbalancing:ap-southeast-1:123456789012:listener/app/test/1234567890123456/1234567890123456" }
+  }
   mock_resource "aws_s3_bucket" {
     defaults = { arn = "arn:aws:s3:::test-payloads" }
   }
@@ -83,6 +86,10 @@ variables {
 run "default_keeps_existing_storage_and_enforces_https" {
   command = plan
   assert {
+    condition     = length(aws_lb_listener_rule.maintenance) == 0
+    error_message = "Normal operation must not install a maintenance catch-all rule."
+  }
+  assert {
     condition     = length(aws_db_instance.mysql_encrypted) == 0 && length(aws_elasticache_replication_group.redis_encrypted) == 0
     error_message = "An ordinary release must not create or replace storage."
   }
@@ -107,8 +114,8 @@ run "maintenance_blocks_ingress_without_stopping_drain" {
     maintenance_mode = true
   }
   assert {
-    condition     = aws_lb_listener.https[0].default_action[0].type == "fixed-response" && aws_lb_listener.https[0].default_action[0].fixed_response[0].status_code == "503" && length(aws_lb_listener.https[0].default_action[0].forward) == 0
-    error_message = "Maintenance must block requests at HTTPS ingress, without forwarding to the API."
+    condition     = aws_lb_listener.https[0].default_action[0].type == "forward" && length(aws_lb_listener.https[0].default_action[0].forward) == 1 && aws_lb_listener_rule.maintenance[0].priority == 1 && aws_lb_listener_rule.maintenance[0].action[0].fixed_response[0].status_code == "503" && one(aws_lb_listener_rule.maintenance[0].condition).path_pattern[0].values == toset(["/*"])
+    error_message = "Maintenance must block every path with a priority-1 503 rule while preserving the default target association required by ECS."
   }
   assert {
     condition     = aws_ecs_service.api.desired_count == 6 && aws_ecs_service.worker.desired_count == 2
