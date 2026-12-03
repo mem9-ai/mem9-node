@@ -6,6 +6,11 @@ independent `QUEUE_CREDENTIAL_KEYRING`. This change does not migrate stored
 reports or change tenant fingerprints. Upstream mem9 PR #483 is already merged;
 the remaining application rollout is mem9-node PR #32.
 
+Production startup rejects the published all-zero example key under any key ID,
+including inactive decryption keys. Local development may still use the example.
+For periodic rotation, emergency revocation and the rest of the app secret bundle,
+follow the [secret lifecycle runbook](secret-lifecycle.md).
+
 ## Prepare without changing running tasks
 
 1. Verify the merged branch with `pnpm verify`, Terraform formatting and

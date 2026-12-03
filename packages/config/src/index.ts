@@ -331,6 +331,13 @@ export function loadConfig(
     ? undefined
     : parseQueueCredentialKeyring(env.QUEUE_CREDENTIAL_KEYRING);
 
+  // The published development key must not be accepted for encryption OR
+  // decryption in production: an inactive known key can still forge envelopes.
+  if (env.NODE_ENV === 'production' && queueCredentialKeyring
+    && [...queueCredentialKeyring.keys.values()].some((key) => key.every((byte) => byte === 0))) {
+    throw new Error('Production QUEUE_CREDENTIAL_KEYRING must not contain the published example key');
+  }
+
   return {
     app: {
       env: env.NODE_ENV,
