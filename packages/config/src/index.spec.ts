@@ -268,6 +268,51 @@ describe('loadConfig', () => {
       ).toBe('k1');
     });
 
+    it.each(['example', 'renamed', 'old-decryption-key'])('rejects the example bytes under kid %s in production', (kid) => {
+      const example = Buffer.alloc(32).toString('base64');
+      const configured = JSON.stringify({
+        encryption_kid: kid === 'old-decryption-key' ? 'current' : kid,
+        encryption_keys: {
+          current: Buffer.alloc(32, 7).toString('base64'),
+          [kid]: example,
+        },
+      });
+      expect(() => loadConfig({ ...productionEnv, QUEUE_CREDENTIAL_KEYRING: configured }))
+        .toThrow('Production QUEUE_CREDENTIAL_KEYRING must not contain the published example key');
+      try {
+        loadConfig({ ...productionEnv, QUEUE_CREDENTIAL_KEYRING: configured });
+      } catch (error) {
+        expect(String(error)).not.toContain(example);
+        expect(String(error)).not.toContain(configured);
+      }
+    });
+
+    it('keeps the documented local example usable outside production', () => {
+      const config = loadConfig({
+        ...baseEnv,
+        QUEUE_CREDENTIAL_KEYRING: JSON.stringify({
+          encryption_kid: 'local',
+          encryption_keys: { local: Buffer.alloc(32).toString('base64') },
+        }),
+      });
+      expect(config.queueCredentialKeyring?.keys.get('local')).toEqual(Buffer.alloc(32));
+    });
+
+    it('accepts a production rotation overlap with independent old and new keys', () => {
+      const config = loadConfig({
+        ...productionEnv,
+        QUEUE_CREDENTIAL_KEYRING: JSON.stringify({
+          encryption_kid: 'new',
+          encryption_keys: {
+            old: Buffer.alloc(32, 7).toString('base64'),
+            new: Buffer.alloc(32, 9).toString('base64'),
+          },
+        }),
+      });
+      expect(config.queueCredentialKeyring?.activeKid).toBe('new');
+      expect(config.queueCredentialKeyring?.keys.size).toBe(2);
+    });
+
     it('rejects an invalid keyring at startup without echoing it', () => {
       const invalid = JSON.stringify({ encryption_kid: 'k1', encryption_keys: { k1: 'c2hvcnQ=' } });
       let message = '';
