@@ -1949,6 +1949,10 @@ describe('deep analysis report processor service', () => {
     };
     let firstResolve: (() => void) | undefined;
     let secondResolve: (() => void) | undefined;
+    let notifyBothStarted!: () => void;
+    const bothStarted = new Promise<void>((resolve) => {
+      notifyBothStarted = resolve;
+    });
     let chunkCallCount = 0;
     const qwen = {
       getConfiguredModel: jest.fn(() => TEST_QWEN_MODEL),
@@ -1972,6 +1976,7 @@ describe('deep analysis report processor service', () => {
 
         await new Promise<void>((resolve) => {
           secondResolve = resolve;
+          notifyBothStarted();
         });
         return createChunkResult({
           index: 2,
@@ -2002,17 +2007,13 @@ describe('deep analysis report processor service', () => {
       traceId: 'trace_audit',
     });
 
-    for (
-      let attempt = 0;
-      attempt < 20 && (!firstResolve || !secondResolve);
-      attempt += 1
-    ) {
-      await new Promise((resolve) => setImmediate(resolve));
-    }
+    // Snapshot decompression uses the thread pool. A fixed number of event-loop
+    // turns can finish before either chunk starts on a busy CI runner.
+    await bothStarted;
 
-    secondResolve?.();
+    secondResolve!();
     await new Promise((resolve) => setImmediate(resolve));
-    firstResolve?.();
+    firstResolve!();
     await processPromise;
 
     const finalCall = (
