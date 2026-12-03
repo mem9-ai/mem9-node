@@ -295,17 +295,29 @@ resource "aws_lb_listener" "https" {
   ssl_policy        = "ELBSecurityPolicy-TLS13-1-2-Res-PQ-2025-09"
 
   default_action {
-    type = "forward"
+    type = var.maintenance_mode ? "fixed-response" : "forward"
 
-    forward {
-      target_group {
-        arn    = aws_lb_target_group.api.arn
-        weight = 1
+    dynamic "forward" {
+      for_each = var.maintenance_mode ? [] : [1]
+      content {
+        target_group {
+          arn    = aws_lb_target_group.api.arn
+          weight = 1
+        }
+
+        stickiness {
+          enabled  = false
+          duration = 3600
+        }
       }
+    }
 
-      stickiness {
-        enabled  = false
-        duration = 3600
+    dynamic "fixed_response" {
+      for_each = var.maintenance_mode ? [1] : []
+      content {
+        content_type = "application/json"
+        message_body = "{\"error\":\"maintenance\",\"message\":\"Temporarily unavailable. Please try again later.\"}"
+        status_code  = "503"
       }
     }
   }
