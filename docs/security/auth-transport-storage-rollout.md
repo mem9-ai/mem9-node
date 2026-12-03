@@ -87,6 +87,31 @@ Redis resources remain unencrypted until the following migration is completed.
 
 ## Data-preserving migration window
 
+Keep migration inputs in the repository Actions secret
+`STORAGE_PROTECTION_TF_VARS` as a JSON object. The production workflow writes it
+after the existing production variables without replacing `TF_VARS`. Allowed
+keys are `provision_encrypted_storage`, `use_encrypted_storage`,
+`encrypted_database_snapshot_identifier`, `redis_migration_snapshot_name`,
+`encrypted_redis_auth_token`, `maintenance_mode`, `api_desired_count`, and
+`worker_desired_count`. Keep the secret aligned with each applied infrastructure
+phase, and prevent concurrent application releases during the migration.
+
+`maintenance_mode=true` returns HTTPS 503 at the ALB without forwarding new
+requests. It does not stop existing work; set task counts to zero only after
+draining and checking active jobs. Retain HTTPS, network isolation and original
+stores. After validation, restore the recorded task counts while ingress is
+still closed, verify private readiness, then set `maintenance_mode=false`.
+Review and apply these infrastructure plans separately: the normal application
+workflow deliberately rejects listener/storage/secret changes, and its public
+readiness probe cannot pass while maintenance is enabled.
+
+After cutover, keep provisioning and use flags true, both final snapshot names
+and the Redis token in the protected secret. Keep maintenance false and the
+normal desired counts. A future release must not fall back to old endpoints or
+try to remove the encrypted resources. Before a migration, reconstruct/check
+the full production baseline against remote state and require a no-change plan;
+never trust defaults or an old local variables file for a production apply.
+
 RDS cannot turn on encryption in place; use an encrypted snapshot copy and
 restore. Redis at-rest encryption likewise needs a new replication group. These
 constraints are documented by [RDS](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/Overview.Encryption.html)

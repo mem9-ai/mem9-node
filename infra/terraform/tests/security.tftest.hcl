@@ -91,12 +91,28 @@ run "default_keeps_existing_storage_and_enforces_https" {
     error_message = "Default rollout must retain both original endpoints."
   }
   assert {
-    condition     = length(aws_lb_listener.https) == 1 && aws_lb_listener.https[0].port == 443 && aws_lb_listener.https[0].protocol == "HTTPS" && output.api_health_url == "https://staging.example.com/health/ready"
+    condition     = length(aws_lb_listener.https) == 1 && aws_lb_listener.https[0].port == 443 && aws_lb_listener.https[0].protocol == "HTTPS" && aws_lb_listener.https[0].default_action[0].type == "forward" && length(aws_lb_listener.https[0].default_action[0].fixed_response) == 0 && output.api_health_url == "https://staging.example.com/health/ready"
     error_message = "Staging must expose HTTPS with a certificate-covered health hostname."
   }
   assert {
     condition     = jsondecode(aws_s3_bucket_policy.analysis_payloads.policy).Statement[0].Condition.Bool["aws:SecureTransport"] == "false" && jsondecode(aws_s3_bucket_policy.analysis_payloads.policy).Statement[0].Effect == "Deny"
     error_message = "Payload transport must reject HTTP."
+  }
+}
+
+run "maintenance_blocks_ingress_without_stopping_drain" {
+  command = plan
+  variables {
+    environment_name = "prod"
+    maintenance_mode = true
+  }
+  assert {
+    condition     = aws_lb_listener.https[0].default_action[0].type == "fixed-response" && aws_lb_listener.https[0].default_action[0].fixed_response[0].status_code == "503" && length(aws_lb_listener.https[0].default_action[0].forward) == 0
+    error_message = "Maintenance must block requests at HTTPS ingress, without forwarding to the API."
+  }
+  assert {
+    condition     = aws_ecs_service.api.desired_count == 6 && aws_ecs_service.worker.desired_count == 2
+    error_message = "Entering maintenance must let existing tasks drain before an explicit stop."
   }
 }
 

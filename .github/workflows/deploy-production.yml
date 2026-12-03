@@ -170,12 +170,26 @@ jobs:
         env:
           TF_VARS: ${{ secrets.TF_VARS }}
           QUEUE_CREDENTIAL_KEYRING: ${{ secrets.QUEUE_CREDENTIAL_KEYRING }}
+          STORAGE_PROTECTION_TF_VARS: ${{ secrets.STORAGE_PROTECTION_TF_VARS }}
         run: |
           test -n "$TF_VARS"
           test -n "$QUEUE_CREDENTIAL_KEYRING"
           printf '%s\n' "$TF_VARS" > "$TF_WORKING_DIR/production.auto.tfvars"
           jq -n '{queue_credential_keyring: env.QUEUE_CREDENTIAL_KEYRING}' \
             > "$TF_WORKING_DIR/queue-credential.auto.tfvars.json"
+          # Keep storage cutover inputs separate from the existing production
+          # variables, so later application releases retain the encrypted stores.
+          if [ -n "$STORAGE_PROTECTION_TF_VARS" ]; then
+            printf '%s' "$STORAGE_PROTECTION_TF_VARS" | jq -e '
+              type == "object" and
+              ((keys - ["provision_encrypted_storage", "use_encrypted_storage",
+                "encrypted_database_snapshot_identifier", "redis_migration_snapshot_name",
+                "encrypted_redis_auth_token", "maintenance_mode",
+                "api_desired_count", "worker_desired_count"]) | length == 0)
+            ' > /dev/null
+            printf '%s\n' "$STORAGE_PROTECTION_TF_VARS" \
+              > "$TF_WORKING_DIR/storage-protection.auto.tfvars.json"
+          fi
 
       - name: Initialize Terraform
         run: |

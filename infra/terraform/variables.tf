@@ -19,6 +19,12 @@ variable "environment_name" {
   }
 }
 
+variable "maintenance_mode" {
+  description = "Return HTTPS 503 at ingress during an approved storage migration. Task counts are controlled separately so existing work can drain first."
+  type        = bool
+  default     = false
+}
+
 variable "api_desired_count" {
   description = "Desired number of API ECS tasks."
   type        = number
