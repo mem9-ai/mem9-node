@@ -20,6 +20,8 @@ describe('loadConfig', () => {
   const productionEnv = {
     ...baseEnv,
     NODE_ENV: 'production',
+    REDIS_URL: 'rediss://cache.internal:6379',
+    REDIS_PASSWORD: 'production-cache-password',
     DATABASE_URL: 'mysql://service:existing-password@db.internal:3306/mem9',
     APP_PEPPER: 'existing-production-pepper-1234567890',
     GO_INTERNAL_SHARED_SECRET: 'existing-production-shared-secret',
@@ -229,6 +231,41 @@ describe('loadConfig', () => {
   it.each(['localhost', '127.0.0.1', '[::1]'])('allows loopback HTTP only in local development (%s)', (host) => {
     expect(loadConfig({ ...baseEnv, GO_VERIFY_BASE_URL: `http://${host}:8080` }).goVerify.baseUrl).toBe(`http://${host}:8080`);
     expect(() => loadConfig({ ...baseEnv, UPSTREAM_HTTPS_REQUIRED: 'true' })).toThrow(/must use HTTPS/);
+  });
+
+  it.each([undefined, '', '   ', '\t\n'])(
+    'rejects missing or blank production Redis credentials (%p)', (REDIS_PASSWORD) => {
+      expect(() => loadConfig({ ...productionEnv, REDIS_PASSWORD })).toThrow(/REDIS_PASSWORD is required/);
+    },
+  );
+
+  it.each(['redis://cache.internal:6379', 'not-a-url', 'rediss://', 'https://cache.internal'])(
+    'rejects invalid or plaintext production Redis endpoints (%s)', (REDIS_URL) => {
+      expect(() => loadConfig({ ...productionEnv, REDIS_URL })).toThrow(/REDIS_URL must use rediss/);
+    },
+  );
+
+  it('preserves the configured production Redis credential without trimming', () => {
+    const REDIS_PASSWORD = ' private-cache-password ';
+    expect(loadConfig({ ...productionEnv, REDIS_PASSWORD }).redis).toEqual({
+      url: productionEnv.REDIS_URL, password: REDIS_PASSWORD,
+    });
+  });
+
+  it.each(['development', 'test'])('allows passwordless local Redis in %s', NODE_ENV => {
+    expect(loadConfig({ ...baseEnv, NODE_ENV }).redis).toEqual({ url: baseEnv.REDIS_URL });
+  });
+
+  it('does not expose credentials in Redis configuration errors', () => {
+    try {
+      loadConfig({ ...productionEnv, REDIS_URL: 'redis://user:private-url-password@cache.internal', REDIS_PASSWORD: 'private-separate-password' });
+      throw new Error('Expected configuration rejection');
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      expect(message).toContain('REDIS_URL must use rediss');
+      expect(message).not.toContain('private-url-password');
+      expect(message).not.toContain('private-separate-password');
+    }
   });
 
   it('keeps the Redis password separate from the endpoint', () => {
