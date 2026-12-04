@@ -50,7 +50,7 @@ jobs:
 
     steps:
       - name: Check out the release commit
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ github.sha }}
 
@@ -60,7 +60,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
 
       - name: Configure AWS image credentials
-        uses: aws-actions/configure-aws-credentials@v6
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6
         with:
           role-to-assume: arn:aws:iam::401696231252:role/mem9-node-prod-github-prepare
           role-session-name: mem9-node-production-images
@@ -68,7 +68,7 @@ jobs:
           mask-aws-account-id: true
 
       - name: Log in to Amazon ECR
-        uses: aws-actions/amazon-ecr-login@v2
+        uses: aws-actions/amazon-ecr-login@7290e214a610b32bc0eef81748948b6d466a8783 # v2
 
       - name: Build and push API image
         run: |
@@ -130,7 +130,7 @@ jobs:
           } >> "$GITHUB_ENV"
 
       - name: Configure AWS deployment credentials
-        uses: aws-actions/configure-aws-credentials@v6
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6
         with:
           role-to-assume: arn:aws:iam::401696231252:role/mem9-node-prod-github-apply
           role-session-name: mem9-node-production-deploy
@@ -161,7 +161,7 @@ jobs:
           } >> "$GITHUB_ENV"
 
       - name: Set up Terraform
-        uses: hashicorp/setup-terraform@v4
+        uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4
         with:
           terraform_version: ${{ env.TERRAFORM_VERSION }}
           terraform_wrapper: false
@@ -277,7 +277,7 @@ jobs:
 
       - name: Upload pre-deployment restore point
         id: upload-restore-point
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: production-restore-point-${{ github.sha }}-${{ github.run_id }}
           path: restore-point.json
@@ -358,7 +358,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload release record
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: production-release-${{ github.sha }}-${{ github.run_id }}
           path: release.json
