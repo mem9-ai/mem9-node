@@ -20,3 +20,4 @@ export * from './taxonomy-cache.service';
 export * from './taxonomy-categories';
 export * from './time';
 export * from './public-preview';
+export * from './memory-report-policy';

@@ -26,7 +26,9 @@ import {
 } from './deep-analysis-lease';
 import { AppError } from './errors';
 import { createPrefixedId } from './ids';
+import { getMemoryAnalysisReportExpirationCutoffs, MAX_DAILY_MEMORY_ANALYSIS_REPORTS, MEMORY_ANALYSIS_REPORT_EXPIRED_CODE, MEMORY_ANALYSIS_REPORT_EXPIRED_REASON } from './memory-report-policy';
 import { PrismaService } from './prisma.service';
+import { assertJobTransition } from './state-machine';
 
 type AnalysisJobWithBatches = Prisma.AnalysisJobGetPayload<{
   include: {
@@ -45,7 +47,6 @@ function toPrismaBytes(value: Buffer): Uint8Array<ArrayBuffer> {
 
 @Injectable()
 export class AnalysisRepository {
-  private memoryReportTableReady?: Promise<void>;
 
   public constructor(private readonly prisma: PrismaService) {}
 
@@ -168,22 +169,48 @@ export class AnalysisRepository {
     llmEnabled: boolean;
     expiresAt: Date;
   }): Promise<AnalysisJob> {
-    return this.prisma.analysisJob.create({
-      data: {
-        id: createPrefixedId('aj'),
+    return this.prisma.$transaction(async (tx) => {
+      const owner = await this.lockActiveOwner(tx, data.fingerprint);
+      const policy = await tx.rateLimitPolicy.findUnique({ where: { planCode: owner.planCode } });
+      if (!policy?.enabled) {
+        throw new AppError('Rate limit policy not found', { statusCode: 429, code: 'RATE_LIMIT_POLICY_NOT_FOUND' });
+      }
+      const active = await tx.analysisJob.count({ where: {
         apiKeyFingerprint: toPrismaBytes(data.fingerprint),
-        status: AnalysisJobStatus.UPLOADING,
-        dateRangeStart: data.dateRangeStart,
-        dateRangeEnd: data.dateRangeEnd,
-        expectedTotalMemories: data.expectedTotalMemories,
-        expectedTotalBatches: data.expectedTotalBatches,
-        batchSize: data.batchSize,
-        pipelineVersion: data.pipelineVersion,
-        taxonomyVersion: data.taxonomyVersion,
-        llmEnabled: data.llmEnabled,
-        expiresAt: data.expiresAt,
-      },
+        status: { in: ['CREATED', 'UPLOADING', 'PROCESSING', 'PARTIAL', 'PARTIAL_FAILED'] },
+      } });
+      if (active >= policy.maxActiveJobs) {
+        throw new AppError('Too many active jobs', { statusCode: 429, code: 'MAX_ACTIVE_JOBS_EXCEEDED' });
+      }
+      return tx.analysisJob.create({
+        data: {
+          id: createPrefixedId('aj'),
+          apiKeyFingerprint: toPrismaBytes(data.fingerprint),
+          status: AnalysisJobStatus.UPLOADING,
+          dateRangeStart: data.dateRangeStart,
+          dateRangeEnd: data.dateRangeEnd,
+          expectedTotalMemories: data.expectedTotalMemories,
+          expectedTotalBatches: data.expectedTotalBatches,
+          batchSize: data.batchSize,
+          pipelineVersion: data.pipelineVersion,
+          taxonomyVersion: data.taxonomyVersion,
+          llmEnabled: data.llmEnabled,
+          expiresAt: data.expiresAt,
+        },
+      });
     });
+  }
+
+  private async lockActiveOwner(tx: Prisma.TransactionClient, fingerprint: Buffer): Promise<{ id: string; planCode: string }> {
+    const owners = await tx.$queryRaw<{ id: string; planCode: string }[]>(Prisma.sql`
+      SELECT id, planCode FROM ApiKeySubject
+      WHERE apiKeyFingerprint = ${toPrismaBytes(fingerprint)} AND status = 'ACTIVE'
+      FOR UPDATE
+    `);
+    if (owners.length !== 1) {
+      throw new AppError('API key subject is not active', { statusCode: 403, code: 'API_KEY_DISABLED' });
+    }
+    return owners[0]!;
   }
 
   public async getOwnedJob(jobId: string, fingerprint: Buffer): Promise<AnalysisJobWithBatches> {
@@ -247,73 +274,64 @@ export class AnalysisRepository {
     payloadHash: string;
     payloadObjectKey: string;
   }): Promise<{ batch: AnalysisJobBatch; isNewUpload: boolean }> {
-    const existing = await this.getBatch(data.jobId, data.batchIndex);
-
-    if (existing !== null) {
-      if (existing.payloadHash !== data.payloadHash) {
-        throw new AppError('Batch already uploaded with a different hash', {
-          statusCode: 409,
-          code: 'BATCH_HASH_MISMATCH',
-        });
+    return this.prisma.$transaction(async (tx) => {
+      const job = await this.lockJob(tx, data.jobId);
+      this.assertJobMutable(job);
+      const existing = await tx.analysisJobBatch.findUnique({ where: {
+        jobId_batchIndex: { jobId: data.jobId, batchIndex: data.batchIndex },
+      } });
+      if (existing) {
+        if (existing.payloadHash !== data.payloadHash) {
+          throw new AppError('Batch already uploaded with a different hash', { statusCode: 409, code: 'BATCH_HASH_MISMATCH' });
+        }
+        if (existing.status === AnalysisJobBatchStatus.FAILED) {
+          const batch = await tx.analysisJobBatch.update({ where: { id: existing.id }, data: {
+            status: AnalysisJobBatchStatus.RETRYING, errorCode: null, errorMessage: null,
+          } });
+          await tx.analysisJob.update({ where: { id: data.jobId }, data: {
+            status: job.failedBatches > 1 ? AnalysisJobStatus.PARTIAL_FAILED : AnalysisJobStatus.PROCESSING,
+            failedBatches: { decrement: 1 },
+          } });
+          return { batch, isNewUpload: false };
+        }
+        // Retransmission never reopens a running or completed batch. The caller
+        // may redeliver the queue message to recover an interrupted enqueue.
+        return { batch: existing, isNewUpload: false };
       }
+      const batch = await tx.analysisJobBatch.create({ data: {
+        id: createPrefixedId('ajb'), jobId: data.jobId, batchIndex: data.batchIndex,
+        status: AnalysisJobBatchStatus.QUEUED, memoryCount: data.memoryCount,
+        payloadHash: data.payloadHash, payloadObjectKey: data.payloadObjectKey,
+      } });
+      await tx.analysisJob.update({ where: { id: data.jobId }, data: { uploadedBatches: { increment: 1 } } });
+      return { batch, isNewUpload: true };
+    });
+  }
 
-      const batch = await this.prisma.analysisJobBatch.update({
-        where: {
-          id: existing.id,
-        },
-        data: {
-          status: AnalysisJobBatchStatus.QUEUED,
-          payloadObjectKey: data.payloadObjectKey,
-          memoryCount: data.memoryCount,
-        },
-      });
-
-      return { batch, isNewUpload: false };
+  private async lockJob(tx: Prisma.TransactionClient, jobId: string): Promise<AnalysisJob> {
+    const rows = await tx.$queryRaw<{ id: string }[]>(Prisma.sql`SELECT id FROM AnalysisJob WHERE id = ${jobId} FOR UPDATE`);
+    if (rows.length !== 1) {
+      throw new AppError('Analysis job not found', { statusCode: 404, code: 'ANALYSIS_JOB_NOT_FOUND' });
     }
+    return tx.analysisJob.findUniqueOrThrow({ where: { id: jobId } });
+  }
 
-    const batch = await this.prisma.analysisJobBatch.create({
-      data: {
-        id: createPrefixedId('ajb'),
-        jobId: data.jobId,
-        batchIndex: data.batchIndex,
-        status: AnalysisJobBatchStatus.QUEUED,
-        memoryCount: data.memoryCount,
-        payloadHash: data.payloadHash,
-        payloadObjectKey: data.payloadObjectKey,
-      },
-    });
-
-    await this.prisma.analysisJob.update({
-      where: { id: data.jobId },
-      data: {
-        uploadedBatches: {
-          increment: 1,
-        },
-      },
-    });
-
-    return { batch, isNewUpload: true };
+  private assertJobMutable(job: AnalysisJob): void {
+    if (['COMPLETED', 'FAILED', 'CANCELLED', 'EXPIRED'].includes(job.status)) {
+      throw new AppError('Analysis job is terminal', { statusCode: 409, code: 'ANALYSIS_JOB_TERMINAL' });
+    }
   }
 
   public async markJobFinalized(jobId: string): Promise<AnalysisJob> {
-    await this.prisma.analysisJob.updateMany({
-      where: {
-        id: jobId,
-        status: {
-          in: [
-            AnalysisJobStatus.UPLOADING,
-            AnalysisJobStatus.PROCESSING,
-            AnalysisJobStatus.PARTIAL,
-          ],
-        },
-      },
-      data: {
-        status: AnalysisJobStatus.PROCESSING,
-        startedAt: new Date(),
-      },
+    return this.prisma.$transaction(async (tx) => {
+      const job = await this.lockJob(tx, jobId);
+      // Workers can finish before the client's finalize request arrives.
+      if (['PROCESSING', 'COMPLETED', 'FAILED', 'CANCELLED', 'EXPIRED'].includes(job.status)) return job;
+      assertJobTransition(job.status, AnalysisJobStatus.PROCESSING);
+      return tx.analysisJob.update({ where: { id: jobId }, data: {
+        status: AnalysisJobStatus.PROCESSING, startedAt: job.startedAt ?? new Date(),
+      } });
     });
-
-    return this.getJob(jobId);
   }
 
   public async markJobFailed(
@@ -344,33 +362,28 @@ export class AnalysisRepository {
   }
 
   public async cancelJob(jobId: string): Promise<AnalysisJob> {
-    return this.prisma.analysisJob.update({
-      where: { id: jobId },
-      data: {
-        status: AnalysisJobStatus.CANCELLED,
-      },
+    return this.prisma.$transaction(async (tx) => {
+      const job = await this.lockJob(tx, jobId);
+      if (job.status === AnalysisJobStatus.CANCELLED) return job;
+      assertJobTransition(job.status, AnalysisJobStatus.CANCELLED);
+      return tx.analysisJob.update({ where: { id: jobId }, data: {
+        status: AnalysisJobStatus.CANCELLED, completedAt: new Date(),
+      } });
     });
   }
 
   public async markBatchRunning(jobId: string, batchIndex: number): Promise<AnalysisJobBatch> {
-    const batch = await this.getBatch(jobId, batchIndex);
-
-    if (batch === null) {
-      throw new AppError('Analysis batch not found', {
-        statusCode: 404,
-        code: 'ANALYSIS_BATCH_NOT_FOUND',
-      });
-    }
-
-    return this.prisma.analysisJobBatch.update({
-      where: { id: batch.id },
-      data: {
-        status: AnalysisJobBatchStatus.RUNNING,
-        startedAt: new Date(),
-        attemptCount: {
-          increment: 1,
-        },
-      },
+    return this.prisma.$transaction(async (tx) => {
+      const job = await this.lockJob(tx, jobId);
+      this.assertJobMutable(job);
+      const batch = await tx.analysisJobBatch.findUniqueOrThrow({ where: { jobId_batchIndex: { jobId, batchIndex } } });
+      if (!['QUEUED', 'RETRYING', 'RUNNING'].includes(batch.status)) {
+        throw new AppError('Batch cannot be started', { statusCode: 409, code: 'INVALID_BATCH_STATUS_TRANSITION' });
+      }
+      // RUNNING is allowed for crash recovery after the worker's Redis lease expires.
+      return tx.analysisJobBatch.update({ where: { id: batch.id }, data: {
+        status: AnalysisJobBatchStatus.RUNNING, startedAt: new Date(), attemptCount: { increment: 1 },
+      } });
     });
   }
 
@@ -382,48 +395,27 @@ export class AnalysisRepository {
     durationMs: number;
     finalStatus: AnalysisJobStatus;
   }): Promise<void> {
-    const batch = await this.getBatch(data.jobId, data.batchIndex);
-
-    if (batch === null) {
-      throw new AppError('Analysis batch not found', {
-        statusCode: 404,
-        code: 'ANALYSIS_BATCH_NOT_FOUND',
-      });
-    }
-
-    await this.prisma.$transaction([
-      this.prisma.analysisJobBatch.update({
-        where: { id: batch.id },
-        data: {
-          status: AnalysisJobBatchStatus.SUCCEEDED,
-          completedAt: new Date(),
-          durationMs: data.durationMs,
-          resultCacheKey: data.resultCacheKey,
-          errorCode: null,
-          errorMessage: null,
-        },
-      }),
-      this.prisma.analysisJob.updateMany({
-        where: {
-          id: data.jobId,
-          status: { not: AnalysisJobStatus.CANCELLED },
-        },
-        data: {
-          status: data.finalStatus,
-          startedAt: new Date(),
-          completedBatches: {
-            increment: 1,
-          },
-          processedMemories: {
-            increment: data.processedMemories,
-          },
-          resultVersion: {
-            increment: 1,
-          },
-          completedAt: data.finalStatus === AnalysisJobStatus.COMPLETED ? new Date() : null,
-        },
-      }),
-    ]);
+    await this.prisma.$transaction(async (tx) => {
+      const job = await this.lockJob(tx, data.jobId);
+      if (['COMPLETED', 'FAILED', 'CANCELLED', 'EXPIRED'].includes(job.status)) return;
+      const batch = await tx.analysisJobBatch.findUniqueOrThrow({ where: {
+        jobId_batchIndex: { jobId: data.jobId, batchIndex: data.batchIndex },
+      } });
+      if (batch.status === AnalysisJobBatchStatus.SUCCEEDED) return;
+      if (!['QUEUED', 'RUNNING', 'RETRYING'].includes(batch.status)) return;
+      await tx.analysisJobBatch.update({ where: { id: batch.id }, data: {
+        status: AnalysisJobBatchStatus.SUCCEEDED, completedAt: new Date(),
+        durationMs: data.durationMs, resultCacheKey: data.resultCacheKey, errorCode: null, errorMessage: null,
+      } });
+      // Derive completion from the locked DB counters, never a stale worker snapshot.
+      const status = job.completedBatches + 1 >= job.expectedTotalBatches ? AnalysisJobStatus.COMPLETED
+        : job.failedBatches > 0 ? AnalysisJobStatus.PARTIAL_FAILED : AnalysisJobStatus.PARTIAL;
+      await tx.analysisJob.update({ where: { id: data.jobId }, data: {
+        status, startedAt: job.startedAt ?? new Date(), completedBatches: { increment: 1 },
+        processedMemories: { increment: data.processedMemories }, resultVersion: { increment: 1 },
+        completedAt: status === AnalysisJobStatus.COMPLETED ? new Date() : null,
+      } });
+    });
   }
 
   public async markBatchFailure(data: {
@@ -434,40 +426,23 @@ export class AnalysisRepository {
     retryable: boolean;
     receiveCount: number;
   }): Promise<void> {
-    const batch = await this.getBatch(data.jobId, data.batchIndex);
-
-    if (batch === null) {
-      throw new AppError('Analysis batch not found', {
-        statusCode: 404,
-        code: 'ANALYSIS_BATCH_NOT_FOUND',
-      });
-    }
-
-    const batchStatus = data.retryable ? AnalysisJobBatchStatus.RETRYING : AnalysisJobBatchStatus.FAILED;
-    const jobStatus = data.retryable ? AnalysisJobStatus.PARTIAL : AnalysisJobStatus.PARTIAL_FAILED;
-
-    await this.prisma.$transaction([
-      this.prisma.analysisJobBatch.update({
-        where: { id: batch.id },
-        data: {
-          status: batchStatus,
-          errorCode: data.errorCode,
-          errorMessage: data.errorMessage,
-        },
-      }),
-      this.prisma.analysisJob.updateMany({
-        where: {
-          id: data.jobId,
-          status: { not: AnalysisJobStatus.CANCELLED },
-        },
-        data: {
-          status: jobStatus,
-          failedBatches: data.retryable ? undefined : { increment: 1 },
-          lastErrorCode: data.errorCode,
-          lastErrorMessage: data.errorMessage,
-        },
-      }),
-    ]);
+    await this.prisma.$transaction(async (tx) => {
+      const job = await this.lockJob(tx, data.jobId);
+      if (['COMPLETED', 'FAILED', 'CANCELLED', 'EXPIRED'].includes(job.status)) return;
+      const batch = await tx.analysisJobBatch.findUniqueOrThrow({ where: {
+        jobId_batchIndex: { jobId: data.jobId, batchIndex: data.batchIndex },
+      } });
+      if (['SUCCEEDED', 'FAILED', 'DLQ'].includes(batch.status)) return;
+      await tx.analysisJobBatch.update({ where: { id: batch.id }, data: {
+        status: data.retryable ? AnalysisJobBatchStatus.RETRYING : AnalysisJobBatchStatus.FAILED,
+        errorCode: data.errorCode, errorMessage: data.errorMessage,
+      } });
+      await tx.analysisJob.update({ where: { id: data.jobId }, data: {
+        status: data.retryable && job.failedBatches === 0 ? AnalysisJobStatus.PARTIAL : AnalysisJobStatus.PARTIAL_FAILED,
+        failedBatches: data.retryable ? undefined : { increment: 1 },
+        lastErrorCode: data.errorCode, lastErrorMessage: data.errorMessage,
+      } });
+    });
   }
 
   public async recordAudit(data: Prisma.RequestAuditMetaUncheckedCreateInput): Promise<void> {
@@ -863,23 +838,56 @@ export class AnalysisRepository {
     failReason?: string | null;
     memoryCount: number;
   }): Promise<MemoryReport> {
-    await this.ensureMemoryReportTable();
 
-    return this.prisma.memoryReport.create({
-      data: {
-        apiKeyFingerprint: toPrismaBytes(data.fingerprint),
-        templateId: data.templateId,
-        reportContent: data.reportContent ?? '',
-        startTime: data.startTime,
-        endTime: data.endTime,
-        renderStatus: data.renderStatus,
-        reportStage: data.reportStage ?? 'queued',
-        startedAt: data.startedAt ?? null,
-        completedAt: data.completedAt ?? null,
-        failCode: data.failCode ?? null,
-        failReason: data.failReason ?? null,
-        memoryCount: data.memoryCount,
-      },
+    return this.prisma.$transaction(async (tx) => {
+      await this.lockActiveOwner(tx, data.fingerprint);
+      // Decide quota after acquiring the owner lock, including across UTC midnight.
+      const now = new Date();
+      const dayStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+      const scope = { apiKeyFingerprint: toPrismaBytes(data.fingerprint), templateId: data.templateId };
+      const { queuedBefore, runningBefore } = getMemoryAnalysisReportExpirationCutoffs(now);
+      await tx.memoryReport.updateMany({
+        where: { ...scope, OR: [
+          { renderStatus: 'queued', generatedAt: { lt: queuedBefore } },
+          { renderStatus: 'running', OR: [
+            { startedAt: { lt: runningBefore } },
+            { startedAt: null, generatedAt: { lt: runningBefore } },
+          ] },
+        ] },
+        data: { renderStatus: 'fail', reportStage: 'failed', completedAt: now,
+          failCode: MEMORY_ANALYSIS_REPORT_EXPIRED_CODE, failReason: MEMORY_ANALYSIS_REPORT_EXPIRED_REASON },
+      });
+      const running = await tx.memoryReport.findFirst({ where: { ...scope, renderStatus: { in: ['queued', 'running'] } } });
+      if (running) {
+        throw new AppError('A memory analysis report is already running', {
+          statusCode: 409, code: 'DEEP_ANALYSIS_ALREADY_RUNNING', details: { reportId: running.reportId },
+        });
+      }
+      const count = await tx.memoryReport.count({ where: { ...scope,
+        generatedAt: { gte: dayStart, lt: new Date(dayStart.getTime() + 86400000) },
+      } });
+      if (count >= MAX_DAILY_MEMORY_ANALYSIS_REPORTS) {
+        throw new AppError(`Memory analysis can be executed at most ${MAX_DAILY_MEMORY_ANALYSIS_REPORTS} times per day`, {
+          statusCode: 409, code: 'DEEP_ANALYSIS_DAILY_LIMIT', details: { maximumPerDay: MAX_DAILY_MEMORY_ANALYSIS_REPORTS },
+        });
+      }
+      return tx.memoryReport.create({
+        data: {
+          apiKeyFingerprint: toPrismaBytes(data.fingerprint),
+          templateId: data.templateId,
+          generatedAt: now,
+          reportContent: data.reportContent ?? '',
+          startTime: data.startTime,
+          endTime: data.endTime,
+          renderStatus: data.renderStatus,
+          reportStage: data.reportStage ?? 'queued',
+          startedAt: data.startedAt ?? null,
+          completedAt: data.completedAt ?? null,
+          failCode: data.failCode ?? null,
+          failReason: data.failReason ?? null,
+          memoryCount: data.memoryCount,
+        },
+      });
     });
   }
 
@@ -888,7 +896,6 @@ export class AnalysisRepository {
     fingerprint: Buffer,
     data: Prisma.MemoryReportUncheckedUpdateInput,
   ): Promise<MemoryReport> {
-    await this.ensureMemoryReportTable();
 
     return this.prisma.memoryReport.update({
       where: {
@@ -907,7 +914,6 @@ export class AnalysisRepository {
     failCode: string;
     failReason: string;
   }): Promise<number> {
-    await this.ensureMemoryReportTable();
 
     const result = await this.prisma.memoryReport.updateMany({
       where: {
@@ -952,17 +958,21 @@ export class AnalysisRepository {
   public async listMemoryAnalysisReportsByTemplateId(
     fingerprint: Buffer,
     templateId: string,
+    limit = 20,
+    offset = 0,
   ): Promise<MemoryReport[]> {
-    await this.ensureMemoryReportTable();
+    if (!Number.isInteger(limit) || limit < 1 || limit > 100 || !Number.isInteger(offset) || offset < 0 || offset > 100000) {
+      throw new AppError('Invalid report pagination', { statusCode: 400, code: 'INVALID_PAGINATION' });
+    }
 
     return this.prisma.memoryReport.findMany({
       where: {
         apiKeyFingerprint: toPrismaBytes(fingerprint),
         templateId,
       },
-      orderBy: {
-        generatedAt: 'desc',
-      },
+      orderBy: [{ generatedAt: 'desc' }, { reportId: 'desc' }],
+      take: limit,
+      skip: offset,
     });
   }
 
@@ -970,7 +980,6 @@ export class AnalysisRepository {
     fingerprint: Buffer,
     reportId: number,
   ): Promise<MemoryReport | null> {
-    await this.ensureMemoryReportTable();
 
     return this.prisma.memoryReport.findFirst({
       where: {
@@ -986,7 +995,6 @@ export class AnalysisRepository {
     dayStart: Date;
     dayEnd: Date;
   }): Promise<MemoryReport | null> {
-    await this.ensureMemoryReportTable();
 
     return this.prisma.memoryReport.findFirst({
       where: {
@@ -1012,7 +1020,6 @@ export class AnalysisRepository {
     dayStart: Date;
     dayEnd: Date;
   }): Promise<number> {
-    await this.ensureMemoryReportTable();
 
     return this.prisma.memoryReport.count({
       where: {
@@ -1026,119 +1033,4 @@ export class AnalysisRepository {
     });
   }
 
-  private async ensureMemoryReportTable(): Promise<void> {
-    this.memoryReportTableReady ??= this.initializeMemoryReportTable();
-    return this.memoryReportTableReady;
-  }
-
-  private async initializeMemoryReportTable(): Promise<void> {
-    await this.prisma.$executeRawUnsafe(`
-      CREATE TABLE IF NOT EXISTS \`memory_report\` (
-        \`report_id\` INTEGER NOT NULL AUTO_INCREMENT,
-        \`api_key_fingerprint\` VARBINARY(32) NOT NULL,
-        \`template_id\` VARCHAR(255) NOT NULL,
-        \`report_content\` LONGTEXT NOT NULL,
-        \`generated_at\` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
-        \`started_at\` DATETIME(3) NULL,
-        \`completed_at\` DATETIME(3) NULL,
-        \`start_time\` DATETIME(3) NULL,
-        \`end_time\` DATETIME(3) NULL,
-        \`render_status\` VARCHAR(16) NOT NULL,
-        \`report_stage\` VARCHAR(32) NOT NULL DEFAULT 'queued',
-        \`fail_code\` VARCHAR(64) NULL,
-        \`fail_reason\` LONGTEXT NULL,
-        \`memory_count\` INTEGER NOT NULL,
-        PRIMARY KEY (\`report_id\`),
-        INDEX \`memory_report_owner_template_generated_idx\` (\`api_key_fingerprint\`, \`template_id\`, \`generated_at\`),
-        INDEX \`memory_report_owner_report_idx\` (\`api_key_fingerprint\`, \`report_id\`)
-      );
-    `);
-
-    if (!(await this.hasMemoryReportColumn('api_key_fingerprint'))) {
-      await this.prisma.$executeRawUnsafe(`
-        ALTER TABLE \`memory_report\`
-        ADD COLUMN \`api_key_fingerprint\` VARBINARY(32) NULL AFTER \`report_id\`;
-      `);
-    }
-
-    if (!(await this.hasMemoryReportColumn('start_time'))) {
-      await this.prisma.$executeRawUnsafe(`
-        ALTER TABLE \`memory_report\`
-        ADD COLUMN \`start_time\` DATETIME(3) NULL AFTER \`generated_at\`;
-      `);
-    }
-
-    if (!(await this.hasMemoryReportColumn('started_at'))) {
-      await this.prisma.$executeRawUnsafe(`
-        ALTER TABLE \`memory_report\`
-        ADD COLUMN \`started_at\` DATETIME(3) NULL AFTER \`generated_at\`;
-      `);
-    }
-
-    if (!(await this.hasMemoryReportColumn('completed_at'))) {
-      await this.prisma.$executeRawUnsafe(`
-        ALTER TABLE \`memory_report\`
-        ADD COLUMN \`completed_at\` DATETIME(3) NULL AFTER \`started_at\`;
-      `);
-    }
-
-    if (!(await this.hasMemoryReportColumn('end_time'))) {
-      await this.prisma.$executeRawUnsafe(`
-        ALTER TABLE \`memory_report\`
-        ADD COLUMN \`end_time\` DATETIME(3) NULL AFTER \`start_time\`;
-      `);
-    }
-
-    if (!(await this.hasMemoryReportColumn('report_stage'))) {
-      await this.prisma.$executeRawUnsafe(`
-        ALTER TABLE \`memory_report\`
-        ADD COLUMN \`report_stage\` VARCHAR(32) NOT NULL DEFAULT 'queued' AFTER \`render_status\`;
-      `);
-    }
-
-    if (!(await this.hasMemoryReportColumn('fail_code'))) {
-      await this.prisma.$executeRawUnsafe(`
-        ALTER TABLE \`memory_report\`
-        ADD COLUMN \`fail_code\` VARCHAR(64) NULL AFTER \`report_stage\`;
-      `);
-    }
-
-    if (!(await this.hasMemoryReportIndex('memory_report_owner_template_generated_idx'))) {
-      await this.prisma.$executeRawUnsafe(`
-        CREATE INDEX \`memory_report_owner_template_generated_idx\`
-        ON \`memory_report\` (\`api_key_fingerprint\`, \`template_id\`, \`generated_at\`);
-      `);
-    }
-
-    if (!(await this.hasMemoryReportIndex('memory_report_owner_report_idx'))) {
-      await this.prisma.$executeRawUnsafe(`
-        CREATE INDEX \`memory_report_owner_report_idx\`
-        ON \`memory_report\` (\`api_key_fingerprint\`, \`report_id\`);
-      `);
-    }
-  }
-
-  private async hasMemoryReportColumn(columnName: string): Promise<boolean> {
-    const rows = await this.prisma.$queryRaw<{ count: bigint | number | string }[]>(Prisma.sql`
-      SELECT COUNT(*) AS count
-      FROM information_schema.columns
-      WHERE table_schema = DATABASE()
-        AND table_name = 'memory_report'
-        AND column_name = ${columnName};
-    `);
-
-    return Number(rows[0]?.count ?? 0) > 0;
-  }
-
-  private async hasMemoryReportIndex(indexName: string): Promise<boolean> {
-    const rows = await this.prisma.$queryRaw<{ count: bigint | number | string }[]>(Prisma.sql`
-      SELECT COUNT(*) AS count
-      FROM information_schema.statistics
-      WHERE table_schema = DATABASE()
-        AND table_name = 'memory_report'
-        AND index_name = ${indexName};
-    `);
-
-    return Number(rows[0]?.count ?? 0) > 0;
-  }
 }

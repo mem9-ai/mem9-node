@@ -8,7 +8,7 @@ import type {
   MarkSessionMessageResponse,
 } from '@mem9/contracts';
 import { MEMORY_PERIOD_SUMMARY_CACHE_VERSION } from '@mem9/contracts';
-import { AnalysisRepository, AppError, RedisService, SqsQueueService, redisKeys, sealQueueCredential } from '@mem9/shared';
+import { AnalysisRepository, AppError, RedisService, SqsQueueService, redisKeys, sealQueueCredential, MAX_DAILY_MEMORY_ANALYSIS_REPORTS } from '@mem9/shared';
 import { HttpStatus, Inject, Injectable, Logger } from '@nestjs/common';
 import type { MemoryReport } from '@prisma/client';
 
@@ -16,10 +16,9 @@ import type { Mem9RequestContext } from '../common/request-context';
 import type { CreateMemoryAnalysisReportDto } from '../dto/create-memory-analysis-report.dto';
 import type { ListMemoryAnalysisReportsDto } from '../dto/list-memory-analysis-reports.dto';
 import { Mem9SourceService } from '../mem9-source.service';
+
 import {
   isExpiredMemoryAnalysisReport,
-  MEMORY_ANALYSIS_REPORT_EXPIRED_CODE,
-  MEMORY_ANALYSIS_REPORT_EXPIRED_REASON,
   MEMORY_ANALYSIS_REPORT_TEMPLATE_ID,
 } from './memory-analysis-report-expiration';
 
@@ -40,7 +39,6 @@ export interface MemoryAnalysisReportResponse {
 }
 
 const MAX_ANALYSIS_RANGE_MS = 14 * 24 * 60 * 60 * 1000;
-const MAX_DAILY_MEMORY_ANALYSIS_REPORTS = 10;
 const MAX_MEMORY_ANALYSIS_SOURCE_MEMORIES = 20000;
 
 @Injectable()
@@ -70,9 +68,8 @@ export class MemoryAnalysisService {
       dayEnd: dayRange.end,
     });
 
-    if (activeReport !== null && isExpiredMemoryAnalysisReport(activeReport, new Date())) {
-      await this.expireActiveReport(activeReport, context.apiKeyFingerprint);
-    } else if (activeReport !== null) {
+    // This early check is advisory; admission and expiry are atomic in the repository.
+    if (activeReport !== null && !isExpiredMemoryAnalysisReport(activeReport, new Date())) {
       throw new AppError('A memory analysis report is already running for today', {
         statusCode: HttpStatus.CONFLICT,
         code: 'DEEP_ANALYSIS_ALREADY_RUNNING',
@@ -188,6 +185,8 @@ export class MemoryAnalysisService {
     const reports = await this.repository.listMemoryAnalysisReportsByTemplateId(
       context.apiKeyFingerprint,
       dto.type ?? MEMORY_ANALYSIS_REPORT_TEMPLATE_ID,
+      dto.limit ?? 20,
+      dto.offset ?? 0,
     );
     return reports.map((report) => this.toReportResponse(report));
   }
@@ -333,26 +332,10 @@ export class MemoryAnalysisService {
     return count;
   }
 
-  private async expireActiveReport(report: MemoryReport, fingerprint: Buffer): Promise<void> {
-    await this.repository.updateMemoryAnalysisReport(report.reportId, fingerprint, {
-      renderStatus: 'fail',
-      reportStage: 'failed',
-      completedAt: new Date(),
-      failCode: MEMORY_ANALYSIS_REPORT_EXPIRED_CODE,
-      failReason: MEMORY_ANALYSIS_REPORT_EXPIRED_REASON,
-    });
-    this.logger.warn(JSON.stringify({
-      event: 'memory_analysis_report_expired',
-      reportId: report.reportId,
-      renderStatus: report.renderStatus,
-      reportStage: report.reportStage,
-    }));
-  }
-
   private async getUncachedDayRanges(
     context: Mem9RequestContext,
     dto: CreateMemoryAnalysisReportDto,
-  ): Promise<Array<{ periodKey: string; createdAfter: string; createdBefore: string }>> {
+  ): Promise<{ periodKey: string; createdAfter: string; createdBefore: string }[]> {
     const model = this.config.analysis.qwenModel;
     if (!model) {
       return this.buildDayRanges(dto.createdAfter, dto.createdBefore);
@@ -374,10 +357,10 @@ export class MemoryAnalysisService {
   private buildDayRanges(
     createdAfter: string,
     createdBefore: string,
-  ): Array<{ periodKey: string; createdAfter: string; createdBefore: string }> {
+  ): { periodKey: string; createdAfter: string; createdBefore: string }[] {
     const start = new Date(createdAfter);
     const end = new Date(createdBefore);
-    const ranges: Array<{ periodKey: string; createdAfter: string; createdBefore: string }> = [];
+    const ranges: { periodKey: string; createdAfter: string; createdBefore: string }[] = [];
     let cursor = new Date(Date.UTC(start.getUTCFullYear(), start.getUTCMonth(), start.getUTCDate()));
 
     while (cursor <= end) {

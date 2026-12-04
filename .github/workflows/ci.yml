@@ -66,3 +66,56 @@ jobs:
 
       - name: Test security rollout configuration (mock AWS)
         run: terraform -chdir="$TF_WORKING_DIR" test
+
+  runtime-security:
+    name: Runtime security
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: security-test-only
+          MYSQL_ROOT_HOST: '%'
+          MYSQL_DATABASE: mem9_security_test
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h localhost -psecurity-test-only"
+          --health-interval=5s --health-timeout=5s --health-retries=20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Apply migrations to isolated test database
+        env:
+          DATABASE_URL: mysql://root:security-test-only@127.0.0.1:3306/mem9_security_test
+        run: pnpm migrate
+      - name: Create DML-only test principal
+        env:
+          MYSQL_CONTAINER: ${{ job.services.mysql.id }}
+        run: |
+          docker exec "$MYSQL_CONTAINER" mysql -uroot -psecurity-test-only -e "
+            CREATE USER 'runtime_test'@'%' IDENTIFIED BY 'runtime-test-only';
+            GRANT SELECT, INSERT, UPDATE, DELETE ON mem9_security_test.* TO 'runtime_test'@'%';"
+      - name: Build and verify non-root runtime images
+        run: |
+          for service in api worker; do
+            docker build --file "apps/$service/Dockerfile" --tag "mem9-security:$service" .
+            docker run --rm --entrypoint node "mem9-security:$service" -e '
+              const fs = require("node:fs");
+              if (process.getuid() === 0) throw new Error("Runtime must not run as root");
+              fs.accessSync("/app/prisma/certs/rds-global-bundle.pem", fs.constants.R_OK);
+              fs.accessSync("/app/package.json", fs.constants.R_OK);
+              require("/app/packages/shared/dist/shared/src/analysis-repository.js");'
+          done
+      - name: Verify atomic admissions and lifecycle with MySQL as non-root
+        run: |
+          docker run --rm --network host --env NODE_ENV=test \
+            --env DATABASE_URL=mysql://runtime_test:runtime-test-only@127.0.0.1:3306/mem9_security_test \
+            --volume "$PWD/scripts/security-db-integration.cjs:/app/scripts/security-db-integration.cjs:ro" \
+            mem9-security:api node /app/scripts/security-db-integration.cjs
