@@ -11,10 +11,10 @@ import {
   FastifyAdapter,
   type NestFastifyApplication,
 } from '@nestjs/platform-fastify';
-import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import { Logger } from 'nestjs-pino';
 
 import { AppModule } from './app.module';
+import { installApiDocumentation } from './common/api-documentation';
 import { AppExceptionFilter } from './common/app-exception.filter';
 import { installPreAuthThrottle } from './common/pre-auth-throttle';
 import { resolveRequestId } from './common/request-id';
@@ -50,26 +50,7 @@ async function bootstrap(): Promise<void> {
   );
   app.useGlobalFilters(new AppExceptionFilter());
 
-  const document = SwaggerModule.createDocument(
-    app,
-    new DocumentBuilder()
-      .setTitle('Memories Dashboard Analysis Service')
-      .setDescription(
-        'Async dashboard analysis backend for MEM9 browser-uploaded memories.',
-      )
-      .setVersion('1.0.0')
-      .addApiKey(
-        {
-          type: 'apiKey',
-          in: 'header',
-          name: 'x-mem9-api-key',
-        },
-        'x-mem9-api-key',
-      )
-      .build(),
-  );
-
-  SwaggerModule.setup('docs', app, document);
+  installApiDocumentation(app, config.app.env);
   await app.listen(config.app.port, '0.0.0.0');
 }
 

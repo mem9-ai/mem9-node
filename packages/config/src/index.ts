@@ -225,6 +225,24 @@ const envSchema = z
         path: ['GO_INTERNAL_SHARED_SECRET'],
       });
     }
+    if (env.NODE_ENV === 'production') {
+      if (env.REDIS_PASSWORD === undefined || env.REDIS_PASSWORD.trim().length === 0) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: 'REDIS_PASSWORD is required in production',
+          path: ['REDIS_PASSWORD'],
+        });
+      }
+      if (!URL.canParse(env.REDIS_URL) ||
+          new URL(env.REDIS_URL).protocol !== 'rediss:' ||
+          new URL(env.REDIS_URL).hostname.length === 0) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: 'REDIS_URL must use rediss:// with a hostname in production',
+          path: ['REDIS_URL'],
+        });
+      }
+    }
     // HTTP is only for loopback development/test servers. An environment flag
     // cannot downgrade deployed or external credential-bearing connections.
     for (const key of ['MEM9_SOURCE_API_BASE_URL', 'GO_VERIFY_BASE_URL', 'QWEN_API_BASE_URL'] as const) {

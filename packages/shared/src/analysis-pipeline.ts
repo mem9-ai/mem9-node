@@ -335,8 +335,8 @@ export function analyzeBatch(input: {
 }): AggregateMergeInput {
   const categories = deriveTaxonomyCategories(input.rules);
   const categoryCounts = Object.fromEntries(categories.map((category) => [category, 0])) satisfies Record<string, number>;
-  const tagCounts: Record<string, number> = {};
-  const topicCounts: Record<string, number> = {};
+  const tagCounts: Record<string, number> = Object.create(null) as Record<string, number>;
+  const topicCounts: Record<string, number> = Object.create(null) as Record<string, number>;
   const analyzedMemories = input.memories.map((memory) => classifyMemory(memory, input.rules, input.lang));
 
   for (const memory of analyzedMemories) {
@@ -350,7 +350,7 @@ export function analyzeBatch(input: {
 
   const topCategories = Object.entries(categoryCounts)
     .map(([category, count]) => ({
-      category: category as AnalysisCategory,
+      category,
       count,
       confidence: analyzedMemories.length === 0 ? 0 : Number((count / analyzedMemories.length).toFixed(2)),
     }))

@@ -223,6 +223,25 @@ describe('taxonomy ReDoS protection', () => {
     expect(classifyMemory(memory, [{ ...rules[0]!, matchType: 'regex', pattern: 'cache_1$' }], 'en-US').confidence).toBe(1);
   }, 15000);
 
+  it.each(['constructor', '__proto__'])('counts prototype-like facet %s as numeric data', (tag) => {
+    const result = analyzeBatch({
+      batchIndex: 1,
+      lang: 'en-US',
+      rules,
+      memories: [1, 2].map((id) => normalizeMemory({
+        id: String(id), content: tag, metadata: {}, createdAt: '2026-01-01T00:00:00Z',
+      })),
+    });
+    for (const counts of [result.tagCounts, result.topicCounts]) {
+      expect(Object.hasOwn(counts, tag)).toBe(true);
+      expect(counts[tag]).toBe(2);
+      const serializedCounts = JSON.parse(JSON.stringify(counts)) as Record<string, number>;
+      expect(serializedCounts[tag]).toBe(2);
+      expect(Object.values(counts).every(Number.isFinite)).toBe(true);
+    }
+    expect(result.batchResult.topTags).toContain(tag);
+  });
+
   it('preserves long content and includes its tail in deduplication and classification', () => {
     const prefix = 'Historical context '.repeat(1000);
     const memory = normalizeMemory({

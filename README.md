@@ -163,3 +163,11 @@ curl -H 'x-mem9-api-key: your-mem9-key' \
 - Runtime should use Node 22 or the provided Dockerfiles.
 - Full `pnpm migrate` and `pnpm seed` require MySQL/Redis/LocalStack to be running.
 - The worker health server is intentionally minimal; ECS readiness should normally be driven by container health and queue lag metrics.
+
+Production Redis configuration requires a nonblank `REDIS_PASSWORD` and a
+`rediss://` endpoint. API and worker fail startup if either is missing or invalid;
+local development/test Redis may remain passwordless. Verify the deployed Redis
+AUTH/TLS settings and secret injection before releasing this validation.
+
+Swagger UI and OpenAPI JSON/YAML routes are registered only in development and
+test; production does not expose `/docs`, `/docs-json` or `/docs-yaml`.
