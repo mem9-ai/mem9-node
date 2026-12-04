@@ -72,15 +72,19 @@ export class BatchProcessorService {
       // A different consumer may finish, or the job may be cancelled, while
       // this Redis acquisition is in flight. Never process the pre-lock snapshot.
       const { job, batch } = await loadOwnedBatch();
+      if ([AnalysisJobStatus.CANCELLED, AnalysisJobStatus.COMPLETED, AnalysisJobStatus.EXPIRED].some(status => status === job.status) ||
+          batch.status === AnalysisJobBatchStatus.SUCCEEDED) {
+        return;
+      }
+      // Keep failed deliveries unacknowledged so SQS can redrive them to its DLQ.
+      // Do not reopen the batch or increment failure counters on redelivery.
+      if (job.status === AnalysisJobStatus.FAILED ||
+          batch.status === AnalysisJobBatchStatus.FAILED || batch.status === AnalysisJobBatchStatus.DLQ) {
+        throw new AppError('Batch has exhausted processing attempts', {
+          statusCode: 409, code: 'BATCH_ALREADY_FAILED',
+        });
+      }
       try {
-        if (job.status === AnalysisJobStatus.CANCELLED) {
-          return;
-        }
-
-        if (batch.status === AnalysisJobBatchStatus.SUCCEEDED) {
-          return;
-        }
-
         if (await this.progressStore.hasBatchResult(message.jobId, message.batchIndex)) {
           await this.repository.markBatchSucceeded({
             jobId: message.jobId,

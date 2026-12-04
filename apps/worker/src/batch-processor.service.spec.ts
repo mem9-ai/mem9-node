@@ -321,6 +321,16 @@ describe('batch processor service', () => {
 });
 
 describe('batch queue isolation', () => {
+  it.each(['FAILED', 'DLQ'])('preserves dead-letter delivery without recounting a %s batch', async (status) => {
+    const fixture = createIsolationFixture();
+    const batch = await fixture.repository.getBatch() as Record<string, unknown>;
+    fixture.repository.getBatch.mockResolvedValue({ ...batch, status });
+    await expect(fixture.processor.process(fixture.message, 4)).rejects.toMatchObject({ code: 'BATCH_ALREADY_FAILED' });
+    expect(fixture.repository.markBatchRunning).not.toHaveBeenCalled();
+    expect(fixture.repository.markBatchFailure).not.toHaveBeenCalled();
+    expect(fixture.storage.getObjectBuffer).not.toHaveBeenCalled();
+  });
+
   it('counts a completed batch once when a duplicate acquires its lock after another consumer finishes', async () => {
     const fixture = createIsolationFixture();
     let releaseBothPrechecks!: () => void;

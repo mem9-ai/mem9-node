@@ -8,7 +8,8 @@ import { APP_CONFIG } from '@mem9/config';
 import type { AnalysisBatchMessage, AnalysisLlmQueueMessage } from '@mem9/contracts';
 import { Inject, Injectable } from '@nestjs/common';
 
-import { assertSnapshotSize, MAX_SNAPSHOT_STORED_BYTES } from './gzip';
+import { AppError } from './errors';
+import { assertSnapshotSize, gunzipJson, MAX_SNAPSHOT_STORED_BYTES } from './gzip';
 
 @Injectable()
 export class AwsClientFactory {
@@ -76,6 +77,27 @@ export class S3PayloadStorageService {
         ContentEncoding: 'gzip',
       }),
     );
+  }
+
+  public async putImmutableCompressedJson(key: string, payload: Buffer): Promise<void> {
+    assertSnapshotSize(payload.length, MAX_SNAPSHOT_STORED_BYTES);
+    try {
+      await this.factory.s3.send(new PutObjectCommand({
+        Bucket: this.factory.settings.aws.s3BucketAnalysisPayloads, Key: key, Body: payload,
+        ContentType: 'application/json', ContentEncoding: 'gzip', IfNoneMatch: '*',
+      }));
+    } catch (error) {
+      if (!(error instanceof Error) || error.name !== 'PreconditionFailed') throw error;
+      // A simultaneous upload may win S3 before either request reaches the DB.
+      // Compare the stored manifest; never overwrite it or claim a different hash.
+      const stored = await gunzipJson<unknown>(await this.getObjectBuffer(key));
+      const requested = await gunzipJson<unknown>(payload);
+      if (JSON.stringify(stored) !== JSON.stringify(requested)) {
+        throw new AppError('Batch already uploaded with a different payload', {
+          statusCode: 409, code: 'BATCH_HASH_MISMATCH',
+        });
+      }
+    }
   }
 
   public async getObjectBuffer(key: string, maxBytes = MAX_SNAPSHOT_STORED_BYTES): Promise<Buffer> {

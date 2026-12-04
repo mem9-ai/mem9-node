@@ -346,11 +346,7 @@ describe('memory analysis report service', () => {
     });
 
     expect(response.report_id).toBe(10);
-    expect(repository.updateMemoryAnalysisReport).toHaveBeenCalledWith(9, reportApiKeyFingerprint, expect.objectContaining({
-      renderStatus: 'fail',
-      reportStage: 'failed',
-      failCode: 'MEMORY_ANALYSIS_REPORT_EXPIRED',
-    }));
+    expect(repository.updateMemoryAnalysisReport).not.toHaveBeenCalled();
     expect(repository.createMemoryAnalysisReport).toHaveBeenCalled();
   });
 
@@ -386,11 +382,7 @@ describe('memory analysis report service', () => {
     });
 
     expect(response.report_id).toBe(10);
-    expect(repository.updateMemoryAnalysisReport).toHaveBeenCalledWith(9, reportApiKeyFingerprint, expect.objectContaining({
-      renderStatus: 'fail',
-      reportStage: 'failed',
-      failCode: 'MEMORY_ANALYSIS_REPORT_EXPIRED',
-    }));
+    expect(repository.updateMemoryAnalysisReport).not.toHaveBeenCalled();
     expect(repository.createMemoryAnalysisReport).toHaveBeenCalled();
   });
 
@@ -545,6 +537,8 @@ describe('memory analysis report service', () => {
     expect(repository.listMemoryAnalysisReportsByTemplateId).toHaveBeenCalledWith(
       reportApiKeyFingerprint,
       'preference_signal',
+      20,
+      0,
     );
     expect(response).toEqual([
       {

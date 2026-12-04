@@ -579,7 +579,7 @@ describe('analysis jobs integration', () => {
         {
           provide: S3PayloadStorageService,
           useValue: {
-            putCompressedJson: jest.fn(async () => undefined),
+            putImmutableCompressedJson: jest.fn(async () => undefined),
           },
         },
         {
@@ -841,7 +841,7 @@ describe('analysis jobs integration', () => {
       })
       .expect(201);
     const { jobId } = createResponse.body as CreateAnalysisJobResponse;
-    const storage = jest.spyOn(app.get(S3PayloadStorageService), 'putCompressedJson');
+    const storage = jest.spyOn(app.get(S3PayloadStorageService), 'putImmutableCompressedJson');
     const enqueue = jest.spyOn(app.get(SqsQueueService), 'enqueueBatch');
     storage.mockClear();
     enqueue.mockClear();

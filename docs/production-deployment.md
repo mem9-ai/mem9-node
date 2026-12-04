@@ -18,6 +18,30 @@ is no separately selected image SHA or saved intermediate Terraform plan.
 The repository does not currently define a benchmark command. Add it to this
 workflow after the project has a stable benchmark script and failure threshold.
 
+### Admission and runtime security rollout
+
+Before releasing the admission/lifecycle changes:
+
+1. Deploy the dashboard pagination companion change first. It is compatible with
+   the previous backend. `GET /v1/memory-analysis/report/list` now defaults to 20
+   results and accepts `limit` (1–100) and `offset` (0–100000), retaining the array
+   response and full report content. Other consumers must paginate as well.
+2. Verify all existing Prisma migrations are applied, including the memory report
+   table and asynchronous-status migration. The application no longer creates or
+   alters tables at runtime; run migrations with a separate migration principal.
+3. Require the CI Runtime security job to pass. It tests real concurrent MySQL
+   admissions with a DML-only principal and verifies both images run as non-root.
+4. Release API and worker together, then verify health, queue/DLQ depth, report
+   history, quota rejection, and upload retries. Retain the previous task-definition
+   pair for rollback. Do not revoke runtime database grants in this application
+   release; credential/grant rotation requires its own verification and rollback.
+
+Batch uploads use conditional S3 creation so a competing request cannot overwrite
+an accepted payload. Identical retries remain supported; different payloads at the
+same batch key are rejected. Terminal jobs cannot be reopened, and duplicate
+worker outcomes cannot increment database counters twice. Failed deliveries remain
+eligible for SQS dead-letter redrive.
+
 ### Production release
 
 `.github/workflows/deploy-production.yml` has no inputs. Run it from the `main`

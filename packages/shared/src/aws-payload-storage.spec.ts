@@ -1,6 +1,9 @@
 import { Readable } from 'node:stream';
 
+import { PutObjectCommand } from '@aws-sdk/client-s3';
+
 import { S3PayloadStorageService } from './aws.service';
+import { gzipJson } from './gzip';
 
 function fixture(body: unknown, contentLength?: number) {
   const send = jest.fn<Promise<{ Body: unknown; ContentLength?: number }>, [unknown, { abortSignal: AbortSignal }?]>().mockResolvedValue({ Body: body, ContentLength: contentLength });
@@ -45,5 +48,29 @@ describe('bounded S3 snapshot downloads', () => {
     const { storage, send } = fixture(body);
     await expect(storage.getObjectBuffer('snapshot')).rejects.toBe(error);
     expect(send.mock.calls[0]![1]!.abortSignal.aborted).toBe(true);
+  });
+});
+
+describe('immutable batch uploads', () => {
+  it('uses S3 create-only semantics', async () => {
+    const { storage, send } = fixture(undefined);
+    await storage.putImmutableCompressedJson('batch', gzipJson({ value: 1 }));
+    expect(send.mock.calls[0]![0]).toBeInstanceOf(PutObjectCommand);
+    expect((send.mock.calls[0]![0] as PutObjectCommand).input.IfNoneMatch).toBe('*');
+  });
+  it.each([true, false])('compares the winning payload before accepting a duplicate (same=%s)', async same => {
+    const { storage, send } = fixture(Readable.from([gzipJson({ value: 1 })]));
+    send.mockRejectedValueOnce(Object.assign(new Error('exists'), { name: 'PreconditionFailed' }));
+    const put = storage.putImmutableCompressedJson('batch', gzipJson({ value: same ? 1 : 2 }));
+    if (same) await expect(put).resolves.toBeUndefined();
+    else await expect(put).rejects.toMatchObject({ code: 'BATCH_HASH_MISMATCH' });
+    expect(send).toHaveBeenCalledTimes(2); // one conditional put, one bounded read; never an overwrite
+  });
+  it('propagates other S3 failures without treating them as an existing payload', async () => {
+    const { storage, send } = fixture(undefined);
+    const error = new Error('AccessDenied');
+    send.mockRejectedValueOnce(error);
+    await expect(storage.putImmutableCompressedJson('batch', gzipJson({ value: 1 }))).rejects.toBe(error);
+    expect(send).toHaveBeenCalledTimes(1);
   });
 });

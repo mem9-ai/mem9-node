@@ -170,6 +170,10 @@ export class AnalysisJobsService {
       });
     }
 
+    if (['COMPLETED', 'FAILED', 'EXPIRED'].includes(job.status)) {
+      throw new AppError('Analysis job is terminal', { statusCode: 409, code: 'ANALYSIS_JOB_TERMINAL' });
+    }
+
     if (batchIndex < 1 || batchIndex > job.expectedTotalBatches) {
       throw new AppError('Batch index is out of range', {
         statusCode: 422,
@@ -210,6 +214,15 @@ export class AnalysisJobsService {
       });
     }
 
+    const existing = job.batches.find(batch => batch.batchIndex === batchIndex);
+    if (existing && existing.payloadHash !== payloadHash) {
+      throw new AppError('Batch already uploaded with a different hash', { statusCode: 409, code: 'BATCH_HASH_MISMATCH' });
+    }
+    if (existing && ['SUCCEEDED', 'RUNNING', 'DLQ'].includes(existing.status)) {
+      return { jobId, batchIndex, status: existing.status, payloadObjectKey: existing.payloadObjectKey,
+        payloadHash: existing.payloadHash, queuedAt: existing.createdAt.toISOString() };
+    }
+
     const payloadObjectKey = `analysis-jobs/${job.id}/batches/${batchIndex}.json.gz`;
     const gzipped = gzipJson({
       jobId,
@@ -218,7 +231,7 @@ export class AnalysisJobsService {
       memories: dto.memories,
     });
 
-    await this.storage.putCompressedJson(payloadObjectKey, gzipped);
+    await this.storage.putImmutableCompressedJson(payloadObjectKey, gzipped);
     const { batch } = await this.repository.upsertUploadedBatch({
       jobId,
       batchIndex,
@@ -369,7 +382,7 @@ export class AnalysisJobsService {
   private mapAggregateCards(aggregate: AggregateSnapshot, processedMemories: number) {
     return Object.entries(aggregate.categoryCounts)
       .map(([category, count]) => ({
-        category: category as keyof AggregateSnapshot['categoryCounts'],
+        category: category,
         count,
         confidence: processedMemories === 0 ? 0 : Number((count / processedMemories).toFixed(2)),
       }))
@@ -468,7 +481,7 @@ export class AnalysisJobsService {
     fingerprintHex: string,
     policy: Parameters<RateLimitWindowService['consume']>[1],
   ): Promise<void> {
-    while (true) {
+    for (;;) {
       try {
         await this.rateLimitWindowService.consume(
           fingerprintHex,
