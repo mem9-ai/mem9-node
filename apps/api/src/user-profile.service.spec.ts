@@ -34,6 +34,63 @@ function createContext(): Mem9RequestContext {
 }
 
 describe('user profile service', () => {
+  it.each([
+    ['姓名：张三', '张三'],
+    ['Favorite Food: ramen', 'ramen'],
+    ['\t  好み\n：\t お茶', 'お茶'],
+    ['a'.repeat(24) + ': value', 'value'],
+    ['a'.repeat(25) + ': value', 'a'.repeat(25) + ': value'],
+    ['a'.repeat(23) + ' b: value', 'a'.repeat(23) + ' b: value'],
+    ['a'.repeat(22) + ' b: value', 'value'],
+    ['\u00a0\u3000label\uFEFF：\nvalue', 'value'],
+    [' \t : value', 'value'],
+    [': value', ': value'],
+    ['\n： value', 'value'],
+    ['emoji😀: value', 'emoji😀: value'],
+    ['name!: value', 'name!: value'],
+    ['name: value: retained  ', 'value: retained  '],
+    ['  ordinary text without a label  ', '  ordinary text without a label  '],
+    ['', ''],
+  ])('preserves label stripping for %j', (input, expected) => {
+    const service = new UserProfileService({} as Mem9SourceService);
+    const text = service as unknown as { stripLeadingLabel(value: string): string };
+    expect(text.stripLeadingLabel(input)).toBe(expected);
+  });
+
+  it('strips labels in long memory text without quadratic backtracking', () => {
+    const service = new UserProfileService({} as Mem9SourceService);
+    const text = service as unknown as { stripLeadingLabel(value: string): string };
+    const whitespace = ' \t\n'.repeat(14000);
+    const longLabel = 'a'.repeat(42000) + ': value';
+    const start = performance.now();
+
+    expect(text.stripLeadingLabel(whitespace)).toBe(whitespace);
+    expect(text.stripLeadingLabel(whitespace + 'x')).toBe(whitespace + 'x');
+    expect(text.stripLeadingLabel(whitespace + 'label' + whitespace + ': value')).toBe('value');
+    expect(text.stripLeadingLabel('label' + whitespace + 'x: value')).toBe('label' + whitespace + 'x: value');
+    expect(text.stripLeadingLabel(longLabel)).toBe(longLabel);
+    // A generous budget avoids machine-speed flakes; the old implementation
+    // takes seconds on just one of these inputs, blocking all API requests.
+    expect(performance.now() - start).toBeLessThan(1000);
+  });
+
+  it('builds a profile from raw memories with long whitespace prefixes promptly', async () => {
+    const content = ' '.repeat(40000) + '如果明年想换一个更偏法务方向的岗位，律师资格证可能是必须补上的能力';
+    const source = {
+      fetchProfileMemories: jest.fn(async () => [memory('career', content, 'insight')]),
+    };
+    const service = new UserProfileService(source as unknown as Mem9SourceService);
+    const start = performance.now();
+
+    const result = await service.getProfile(createContext());
+
+    expect(result.source.memoryCount).toBe(1);
+    expect(result.items).toEqual(expect.arrayContaining([
+      expect.objectContaining({kind: 'current_priority'}),
+    ]));
+    expect(performance.now() - start).toBeLessThan(1000);
+  });
+
   it('preserves temporal plan matching across text and line boundaries', () => {
     const service = new UserProfileService({} as Mem9SourceService);
     const classifier = service as unknown as {
