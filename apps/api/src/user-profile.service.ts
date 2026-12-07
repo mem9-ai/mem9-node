@@ -1797,10 +1797,18 @@ export class UserProfileService {
   }
 
   private stripLeadingLabel(value: string): string {
-    return value.replace(
-      /^\s*[\w\s\u3040-\u30ff\u4e00-\u9fff-]{1,24}\s*[:：]\s*/u,
-      '',
-    );
+    // Find the delimiter once. Overlapping whitespace quantifiers on the raw
+    // memory text caused quadratic backtracking when no delimiter was present.
+    const separator = value.search(/[:：]/u);
+    if (separator < 1) return value;
+
+    const label = value.slice(0, separator).trim();
+    // Match at most 24 label characters. A whitespace-only
+    // prefix is valid, as it was with the original label-stripping pattern.
+    if (!/^[\w\s\u3040-\u30ff\u4e00-\u9fff-]{0,24}$/u.test(label)) {
+      return value;
+    }
+    return value.slice(separator + 1).trimStart();
   }
 
   private cleanText(value: string): string {
