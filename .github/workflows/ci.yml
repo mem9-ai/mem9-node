@@ -97,11 +97,21 @@ jobs:
         run: pnpm migrate
       - name: Create DML-only test principal
         env:
+          DATABASE_URL: mysql://root:security-test-only@127.0.0.1:3306/mem9_security_test
+          RUNTIME_DATABASE_URL: mysql://runtime_test:runtime-test-only-12345678901234567890@127.0.0.1:3306/mem9_security_test
           MYSQL_CONTAINER: ${{ job.services.mysql.id }}
         run: |
-          docker exec "$MYSQL_CONTAINER" mysql -uroot -psecurity-test-only -e "
-            CREATE USER 'runtime_test'@'%' IDENTIFIED BY 'runtime-test-only';
-            GRANT SELECT, INSERT, UPDATE, DELETE ON mem9_security_test.* TO 'runtime_test'@'%';"
+          node scripts/provision-runtime-db.cjs
+          # Re-running must verify the existing user without changing its grants.
+          node scripts/provision-runtime-db.cjs
+          docker exec "$MYSQL_CONTAINER" mysql -uroot -psecurity-test-only -e \
+            "GRANT CREATE ON mem9_security_test.* TO 'runtime_test'@'%';"
+          if node scripts/provision-runtime-db.cjs; then
+            echo "Refusing to accept an over-privileged existing runtime account"
+            exit 1
+          fi
+          docker exec "$MYSQL_CONTAINER" mysql -uroot -psecurity-test-only -e \
+            "REVOKE CREATE ON mem9_security_test.* FROM 'runtime_test'@'%';"
       - name: Build and verify non-root runtime images
         run: |
           for service in api worker; do
@@ -116,6 +126,6 @@ jobs:
       - name: Verify atomic admissions and lifecycle with MySQL as non-root
         run: |
           docker run --rm --network host --env NODE_ENV=test \
-            --env DATABASE_URL=mysql://runtime_test:runtime-test-only@127.0.0.1:3306/mem9_security_test \
+            --env DATABASE_URL=mysql://runtime_test:runtime-test-only-12345678901234567890@127.0.0.1:3306/mem9_security_test \
             --volume "$PWD/scripts/security-db-integration.cjs:/app/scripts/security-db-integration.cjs:ro" \
             mem9-security:api node /app/scripts/security-db-integration.cjs

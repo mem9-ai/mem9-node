@@ -14,6 +14,10 @@ locals {
 }
 
 resource "aws_ecs_task_definition" "api" {
+  # New tasks read AWSCURRENT at startup. Promote runtime credentials before
+  # registering/releasing either service's new task definition.
+  depends_on = [aws_secretsmanager_secret_version.app]
+
   lifecycle {
     precondition {
       condition     = !local.deployment_enabled || (startswith(local.mem9_source_api_base_url, "https://") && startswith(local.go_verify_base_url, "https://") && startswith(var.qwen_api_base_url, "https://"))
@@ -123,6 +127,8 @@ resource "aws_ecs_task_definition" "api" {
 }
 
 resource "aws_ecs_task_definition" "worker" {
+  depends_on = [aws_secretsmanager_secret_version.app]
+
   lifecycle {
     precondition {
       condition     = !local.deployment_enabled || (startswith(local.mem9_source_api_base_url, "https://") && startswith(local.go_verify_base_url, "https://") && startswith(var.qwen_api_base_url, "https://"))

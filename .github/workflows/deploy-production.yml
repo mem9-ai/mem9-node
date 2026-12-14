@@ -12,6 +12,11 @@ on:
         options:
           - enforced
           - compatibility
+      runtime_database_cutover:
+        description: Allow only the application secret version to change after the DML-only database account has been provisioned and verified
+        required: true
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -171,9 +176,11 @@ jobs:
           TF_VARS: ${{ secrets.TF_VARS }}
           QUEUE_CREDENTIAL_KEYRING: ${{ secrets.QUEUE_CREDENTIAL_KEYRING }}
           STORAGE_PROTECTION_TF_VARS: ${{ secrets.STORAGE_PROTECTION_TF_VARS }}
+          RUNTIME_DATABASE_TF_VARS: ${{ secrets.RUNTIME_DATABASE_TF_VARS }}
         run: |
           test -n "$TF_VARS"
           test -n "$QUEUE_CREDENTIAL_KEYRING"
+          test -n "$RUNTIME_DATABASE_TF_VARS"
           printf '%s\n' "$TF_VARS" > "$TF_WORKING_DIR/production.auto.tfvars"
           jq -n '{queue_credential_keyring: env.QUEUE_CREDENTIAL_KEYRING}' \
             > "$TF_WORKING_DIR/queue-credential.auto.tfvars.json"
@@ -190,6 +197,14 @@ jobs:
             printf '%s\n' "$STORAGE_PROTECTION_TF_VARS" \
               > "$TF_WORKING_DIR/storage-protection.auto.tfvars.json"
           fi
+          printf '%s' "$RUNTIME_DATABASE_TF_VARS" | jq -e '
+            type == "object" and
+            (keys == ["database_runtime_password", "database_runtime_username"]) and
+            (.database_runtime_password | type == "string" and length >= 32) and
+            (.database_runtime_username | type == "string")
+          ' > /dev/null
+          printf '%s\n' "$RUNTIME_DATABASE_TF_VARS" \
+            > "$TF_WORKING_DIR/runtime-database.auto.tfvars.json"
 
       - name: Initialize Terraform
         run: |
@@ -231,6 +246,8 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Guard production release scope
+        env:
+          RUNTIME_DATABASE_CUTOVER: ${{ inputs.runtime_database_cutover }}
         run: |
           PLAN_JSON=$(mktemp)
           trap 'rm -f "$PLAN_JSON"' EXIT
@@ -242,7 +259,7 @@ jobs:
             | {address, actions: .change.actions}
           ]' "$PLAN_JSON"
 
-          jq -e 'all(.resource_changes[]?;
+          jq -e --argjson runtimeDbCutover "$RUNTIME_DATABASE_CUTOVER" 'all(.resource_changes[]?;
             .change.actions == ["no-op"] or .change.actions == ["read"] or
             (
               (.address == "aws_ecs_task_definition.api" or .address == "aws_ecs_task_definition.worker")
@@ -251,6 +268,10 @@ jobs:
             (
               (.address == "aws_ecs_service.api" or .address == "aws_ecs_service.worker")
               and (.change.actions | index("delete")) == null
+            ) or
+            (
+              $runtimeDbCutover and .address == "aws_secretsmanager_secret_version.app"
+              and (.change.actions | sort) == ["create", "delete"]
             )
           )' "$PLAN_JSON" > /dev/null
 

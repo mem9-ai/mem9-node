@@ -1,6 +1,31 @@
 # Authentication, transport, and storage remediation
 
-## Scope and verified state (2026-11-24, Asia/Shanghai)
+## Current production storage verification (2026-12-14, Asia/Shanghai)
+
+Live checks of account `401696231252`, region `ap-southeast-1`, confirmed:
+
+- Production API task revision 38 connects to `mem9-node-prod-mysql-encrypted`,
+  which has `StorageEncrypted=true` and is not publicly accessible.
+- Both production task definitions configure the encrypted Redis endpoint
+  `mem9nodeprodredisenc` and inject `REDIS_PASSWORD` from Secrets Manager. The
+  replication group has at-rest encryption, transit encryption and AUTH enabled.
+  A task using the production network and credentials received `PONG` with AUTH
+  and `NOAUTH Authentication required` without credentials.
+- The old unencrypted production instances and suspended staging instances
+  still exist. The active endpoint verification does not establish that retained
+  copies or historical snapshots have been removed or encrypted.
+- The database runtime still used the RDS master account at verification time;
+  that separate finding requires the runtime-account cutover described in
+  [runtime-database-account.md](runtime-database-account.md).
+
+Finding `46f13432-9530-4fc0-94b8-ebe0f1e87242` treats the default Terraform flags
+as the live configuration. The deployed endpoints contradict that assumption;
+assess retained legacy storage separately. Do not redo the data migration based
+only on the default flags or the historical observations below.
+
+## Historical pre-remediation state (2026-11-24, Asia/Shanghai)
+
+The following observations describe the old deployment, not current production.
 
 Branch base: `origin/main` at `15b3b845dbbdeef7f665a9627965f058c59f62fe`.
 AWS account `401696231252`, region `ap-southeast-1` was checked read-only.

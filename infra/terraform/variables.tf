@@ -217,6 +217,29 @@ variable "database_password" {
   sensitive = true
 }
 
+variable "database_runtime_username" {
+  description = "Separately provisioned application account with only SELECT, INSERT, UPDATE and DELETE on the application schema. Never the RDS master user."
+  type        = string
+  default     = "mem9_runtime"
+
+  validation {
+    condition     = can(regex("^[A-Za-z][A-Za-z0-9_]{2,31}$", var.database_runtime_username)) && var.database_runtime_username != var.database_username
+    error_message = "Use a distinct runtime account, not the RDS master account."
+  }
+}
+
+variable "database_runtime_password" {
+  description = "Password for the verified DML-only runtime account. Required for active deployments; supply through protected variables."
+  type        = string
+  sensitive   = true
+  default     = null
+
+  validation {
+    condition     = var.database_runtime_password == null ? true : length(var.database_runtime_password) >= 32 && var.database_runtime_password != var.database_password
+    error_message = "The runtime password must be at least 32 characters and distinct from the master password."
+  }
+}
+
 variable "app_pepper" {
   type      = string
   sensitive = true

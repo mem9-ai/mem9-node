@@ -44,8 +44,12 @@ eligible for SQS dead-letter redrive.
 
 ### Production release
 
-`.github/workflows/deploy-production.yml` has no inputs. Run it from the `main`
-branch in GitHub Actions. The workflow:
+Run `.github/workflows/deploy-production.yml` from the `main` branch in GitHub
+Actions, retaining the enforced data-TLS setting. Every release requires the
+protected `RUNTIME_DATABASE_TF_VARS` secret. The one-time
+`runtime_database_cutover` option permits the verified runtime credential switch;
+see [the database account runbook](security/runtime-database-account.md).
+The workflow:
 
 1. Locks the run to the `main` commit identified by `github.sha`.
 2. Assumes the image role through GitHub OIDC.
@@ -58,6 +62,8 @@ branch in GitHub Actions. The workflow:
 8. Creates a local `tfplan` in the same runner.
 9. Rejects changes outside the API/worker ECS task definitions and services,
    service deletion/replacement, and task-definition deletion without replacement.
+   An explicitly requested runtime database cutover also permits replacement of
+   the application secret version after the new account has been verified.
    The guard logs only changed resource addresses and actions.
 10. Uploads a temporary restore point containing the task-definition pair that
    is currently online, then immediately applies the plan.
