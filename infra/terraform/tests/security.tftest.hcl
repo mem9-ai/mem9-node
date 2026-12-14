@@ -74,6 +74,7 @@ variables {
   private_subnet_ids        = ["subnet-12345678"]
   database_subnet_ids       = ["subnet-12345678", "subnet-87654321"]
   database_password         = "test-db-password"
+  database_runtime_password = "test-runtime-password-1234567890123456"
   app_pepper                = "test-pepper-1234567890123456"
   go_internal_shared_secret = "test-shared-secret"
   queue_credential_keyring  = "test-keyring"
@@ -105,6 +106,35 @@ run "default_keeps_existing_storage_and_enforces_https" {
     condition     = jsondecode(aws_s3_bucket_policy.analysis_payloads.policy).Statement[0].Condition.Bool["aws:SecureTransport"] == "false" && jsondecode(aws_s3_bucket_policy.analysis_payloads.policy).Statement[0].Effect == "Deny"
     error_message = "Payload transport must reject HTTP."
   }
+}
+
+run "runtime_credentials_are_separate" {
+  command = plan
+  assert {
+    condition     = startswith(nonsensitive(jsondecode(aws_secretsmanager_secret_version.app.secret_string).DATABASE_URL), "mysql://mem9_runtime:") && !strcontains(nonsensitive(aws_secretsmanager_secret_version.app.secret_string), var.database_password)
+    error_message = "The application secret must not contain the master database credentials."
+  }
+}
+
+run "reject_master_as_runtime" {
+  command = plan
+  variables { database_runtime_username = "mem9" }
+  expect_failures = [var.database_runtime_username]
+}
+
+run "reject_active_deployment_without_runtime_password" {
+  command = plan
+  variables { database_runtime_password = null }
+  expect_failures = [aws_secretsmanager_secret_version.app]
+}
+
+run "reject_reused_master_password" {
+  command = plan
+  variables {
+    database_password         = "shared-password-12345678901234567890"
+    database_runtime_password = "shared-password-12345678901234567890"
+  }
+  expect_failures = [var.database_runtime_password]
 }
 
 run "maintenance_blocks_ingress_without_stopping_drain" {

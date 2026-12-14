@@ -37,6 +37,11 @@ database_name     = "mem9_node_prod_db"
 database_username = "mem9node"
 database_password = "replace-with-strong-db-password"
 
+# Provision and verify this DML-only account before activating application tasks.
+# Production supplies its password via GitHub secret RUNTIME_DATABASE_TF_VARS.
+database_runtime_username = "mem9_runtime"
+# database_runtime_password = "<random-base64url-password-at-least-32-characters>"
+
 app_pepper                = "replace-with-32-plus-char-random-secret"
 go_internal_shared_secret = "replace-with-strong-internal-shared-secret"
 queue_credential_keyring  = "{\"encryption_kid\":\"k1\",\"encryption_keys\":{\"k1\":\"replace-with-openssl-rand-base64-32\"}}"
