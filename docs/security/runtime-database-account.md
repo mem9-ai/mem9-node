@@ -17,7 +17,7 @@ runtime credentials or reuse of the master username/password.
    must target the same host/schema. Inject both through ECS secret references.
 3. The script creates the account with `REQUIRE SSL`, grants only the four DML
    privileges, then authenticates as that account and verifies its exact grants
-   and migration-table readability. An existing account is verified without
+   and application-table readability without reading customer rows. An existing account is verified without
    resetting its password or extending its privileges. Failure stops the cutover.
 4. Store a JSON object containing only `database_runtime_username` and
    `database_runtime_password` in GitHub secret `RUNTIME_DATABASE_TF_VARS`.

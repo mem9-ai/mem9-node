@@ -5,6 +5,7 @@
 const assert = require('node:assert/strict');
 const { PrismaClient } = require('@prisma/client');
 const { databaseTlsUrl } = require('./database-tls-url.cjs');
+let phase = 'configuration';
 
 async function main() {
   const adminUrl = new URL(process.env.DATABASE_URL);
@@ -30,11 +31,14 @@ async function main() {
   // are generated as base64url; the CI fixture follows the same constraint.
   assert(/^[A-Za-z0-9_-]+$/.test(password));
   try {
+    phase = 'inspect-existing-account';
     const existing = await admin.$queryRawUnsafe(
       'SELECT User, ssl_type FROM mysql.user WHERE User = ? AND Host = ?', user, '%');
     if (existing.length === 0) {
+      phase = 'create-runtime-account';
       await admin.$executeRawUnsafe(
         `CREATE USER '${user}'@'%' IDENTIFIED BY '${password}'${isolatedTest ? '' : ' REQUIRE SSL'}`);
+      phase = 'grant-application-dml';
       await admin.$executeRawUnsafe(
         `GRANT SELECT, INSERT, UPDATE, DELETE ON \`${database}\`.* TO '${user}'@'%'`);
     }
@@ -43,7 +47,9 @@ async function main() {
         'The existing runtime account must require TLS');
     }
     // Existing users are verified, never silently re-passworded or re-granted.
+    phase = 'verify-runtime-authentication';
     await runtime.$connect();
+    phase = 'verify-runtime-grants';
     const grants = (await runtime.$queryRawUnsafe('SHOW GRANTS'))
       .flatMap(row => Object.values(row).map(String));
     const prefix = `GRANT SELECT, INSERT, UPDATE, DELETE ON \`${database}\`.* TO `;
@@ -51,7 +57,10 @@ async function main() {
     assert(grants.every(grant =>
       (grant.startsWith(prefix) || grant.startsWith('GRANT USAGE ON *.* TO '))
       && !grant.includes('WITH GRANT OPTION')), 'Unexpected runtime privilege or role');
-    await runtime.$queryRawUnsafe('SELECT COUNT(*) AS total FROM `_prisma_migrations`');
+    // Check a real application table without reading customer rows. Some older
+    // deployments predate Prisma migration-history tracking.
+    phase = 'verify-application-schema-read';
+    await runtime.$queryRawUnsafe('SELECT id FROM `RequestAuditMeta` LIMIT 0');
     console.log(JSON.stringify({ account: user, database, dmlOnly: true,
       verifiedTlsRequired: !isolatedTest, schemaRead: true }));
   } finally {
@@ -59,7 +68,10 @@ async function main() {
   }
 }
 
-main().catch(() => {
+main().catch(error => {
   console.error('Runtime database provisioning or privilege verification failed; credentials were not logged.');
+  console.error(JSON.stringify({ phase, name: error.name, code: error.code,
+    databaseCode: error.meta?.code,
+    assertion: error instanceof assert.AssertionError ? error.message : undefined }));
   process.exitCode = 1;
 });
