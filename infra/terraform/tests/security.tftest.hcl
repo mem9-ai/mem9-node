@@ -77,26 +77,33 @@ variables {
   database_runtime_password = "test-runtime-password-1234567890123456"
   app_pepper                = "test-pepper-1234567890123456"
   go_internal_shared_secret = "test-shared-secret"
-  queue_credential_keyring  = "test-keyring"
-  sentry_dsn                = ""
-  mem9_source_api_base_url  = "https://upstream.example.com/v1alpha2/mem9s"
-  qwen_model                = "test-model"
-  qwen_api_key              = "test-api-key"
+  queue_credential_keyring = jsonencode({
+    encryption_kid  = "current"
+    encryption_keys = { current = base64encode("0123456789abcdef0123456789abcdef") }
+  })
+  provision_encrypted_storage            = true
+  use_encrypted_storage                  = true
+  encrypted_database_snapshot_identifier = "encrypted-final"
+  redis_migration_snapshot_name          = "redis-final"
+  encrypted_redis_auth_token             = "test-redis-auth-token-123"
+  sentry_dsn                             = ""
+  mem9_source_api_base_url               = "https://upstream.example.com/v1alpha2/mem9s"
+  qwen_model                             = "test-model"
+  qwen_api_key                           = "test-api-key"
 }
 
-run "default_keeps_existing_storage_and_enforces_https" {
+run "active_staging_enforces_https_and_queue_encryption" {
   command = plan
   assert {
     condition     = length(aws_lb_listener_rule.maintenance) == 0
     error_message = "Normal operation must not install a maintenance catch-all rule."
   }
   assert {
-    condition     = length(aws_db_instance.mysql_encrypted) == 0 && length(aws_elasticache_replication_group.redis_encrypted) == 0
-    error_message = "An ordinary release must not create or replace storage."
-  }
-  assert {
-    condition     = local.active_database_address == aws_db_instance.mysql.address && local.active_redis_endpoint == aws_elasticache_replication_group.redis.primary_endpoint_address && length(local.redis_auth_secrets) == 0
-    error_message = "Default rollout must retain both original endpoints."
+    condition = alltrue([for queue in [
+      aws_sqs_queue.analysis_batch, aws_sqs_queue.analysis_batch_dlq,
+      aws_sqs_queue.analysis_llm, aws_sqs_queue.analysis_llm_dlq
+    ] : queue.sqs_managed_sse_enabled])
+    error_message = "Every analysis queue and dead-letter queue must use managed encryption."
   }
   assert {
     condition     = length(aws_lb_listener.https) == 1 && aws_lb_listener.https[0].port == 443 && aws_lb_listener.https[0].protocol == "HTTPS" && aws_lb_listener.https[0].default_action[0].type == "forward" && length(aws_lb_listener.https[0].default_action[0].fixed_response) == 0 && output.api_health_url == "https://staging.example.com/health/ready"
@@ -108,11 +115,145 @@ run "default_keeps_existing_storage_and_enforces_https" {
   }
 }
 
+run "reject_legacy_storage_in_production" {
+  command = plan
+  variables {
+    environment_name      = "prod"
+    use_encrypted_storage = false
+  }
+  expect_failures = [var.use_encrypted_storage]
+}
+
+run "reject_reactivation_on_legacy_storage" {
+  command = plan
+  variables { use_encrypted_storage = false }
+  expect_failures = [var.use_encrypted_storage]
+}
+
+run "reject_zero_active_key" {
+  command = plan
+  variables {
+    environment_name = "prod"
+    queue_credential_keyring = jsonencode({
+      encryption_kid  = "renamed"
+      encryption_keys = { renamed = base64encode(join("", [for i in range(32) : "\u0000"])) }
+    })
+  }
+  expect_failures = [aws_secretsmanager_secret_version.app]
+}
+
+run "reject_zero_retired_key" {
+  command = plan
+  variables {
+    queue_credential_keyring = jsonencode({
+      encryption_kid = "current"
+      encryption_keys = {
+        current = base64encode("0123456789abcdef0123456789abcdef")
+        old     = base64encode(join("", [for i in range(32) : "\u0000"]))
+      }
+    })
+  }
+  expect_failures = [aws_secretsmanager_secret_version.app]
+}
+
+run "reject_malformed_keyring" {
+  command = plan
+  variables { queue_credential_keyring = "invalid" }
+  expect_failures = [aws_secretsmanager_secret_version.app]
+}
+
+run "reject_invalid_retired_id" {
+  command = plan
+  variables {
+    queue_credential_keyring = jsonencode({
+      encryption_kid  = "current"
+      encryption_keys = { current = base64sha256("current"), "bad id" = base64sha256("old") }
+    })
+  }
+  expect_failures = [aws_secretsmanager_secret_version.app]
+}
+
+run "reject_duplicate_key_material" {
+  command = plan
+  variables {
+    queue_credential_keyring = jsonencode({
+      encryption_kid  = "current"
+      encryption_keys = { current = base64sha256("same"), old = base64sha256("same") }
+    })
+  }
+  expect_failures = [aws_secretsmanager_secret_version.app]
+}
+
+run "reject_noncanonical_base64" {
+  command = plan
+  variables {
+    queue_credential_keyring = jsonencode({
+      encryption_kid  = "current"
+      encryption_keys = { current = format("%sB=", substr(base64sha256("current"), 0, 42)) }
+    })
+  }
+  expect_failures = [aws_secretsmanager_secret_version.app]
+}
+
+run "reject_too_many_keys" {
+  command = plan
+  variables {
+    queue_credential_keyring = jsonencode({
+      encryption_kid  = "0"
+      encryption_keys = { for i in range(9) : tostring(i) => base64sha256(tostring(i)) }
+    })
+  }
+  expect_failures = [aws_secretsmanager_secret_version.app]
+}
+
+run "reject_missing_active_id" {
+  command = plan
+  variables {
+    queue_credential_keyring = jsonencode({
+      encryption_kid  = "current"
+      encryption_keys = { old = base64sha256("old") }
+    })
+  }
+  expect_failures = [aws_secretsmanager_secret_version.app]
+}
+
+run "reject_numeric_active_id" {
+  command = plan
+  variables {
+    queue_credential_keyring = jsonencode({
+      encryption_kid  = 1
+      encryption_keys = { "1" = base64sha256("first") }
+    })
+  }
+  expect_failures = [aws_secretsmanager_secret_version.app]
+}
+
+run "allow_key_rotation_overlap" {
+  command = plan
+  variables {
+    queue_credential_keyring = jsonencode({
+      encryption_kid  = "current"
+      encryption_keys = { current = base64sha256("current"), old = base64sha256("old") }
+    })
+  }
+}
+
 run "runtime_credentials_are_separate" {
   command = plan
   assert {
     condition     = startswith(nonsensitive(jsondecode(aws_secretsmanager_secret_version.app.secret_string).DATABASE_URL), "mysql://mem9_runtime:") && !strcontains(nonsensitive(aws_secretsmanager_secret_version.app.secret_string), var.database_password)
     error_message = "The application secret must not contain the master database credentials."
+  }
+}
+
+run "runtime_tasks_only_receive_required_auth_secrets" {
+  command = plan
+  assert {
+    condition = alltrue([for task in [aws_ecs_task_definition.api, aws_ecs_task_definition.worker] : (
+      !contains([for secret in jsondecode(task.container_definitions)[0].secrets : secret.name], "GO_INTERNAL_SHARED_SECRET") &&
+      contains([for secret in jsondecode(task.container_definitions)[0].secrets : secret.name], "QUEUE_CREDENTIAL_KEYRING")
+    )])
+    error_message = "Both services require the queue keyring and must omit the legacy shared secret."
   }
 }
 
@@ -156,10 +297,8 @@ run "maintenance_blocks_ingress_without_stopping_drain" {
 run "restore_without_cutover" {
   command = plan
   variables {
-    provision_encrypted_storage            = true
-    encrypted_database_snapshot_identifier = "encrypted-final"
-    redis_migration_snapshot_name          = "redis-final"
-    encrypted_redis_auth_token             = "test-redis-auth-token-123"
+    staging_enabled       = false
+    use_encrypted_storage = false
   }
   assert {
     condition     = aws_db_instance.mysql_encrypted[0].storage_encrypted && aws_elasticache_replication_group.redis_encrypted[0].at_rest_encryption_enabled && aws_elasticache_replication_group.redis_encrypted[0].auth_token_update_strategy == "SET"
@@ -173,13 +312,7 @@ run "restore_without_cutover" {
 
 run "explicit_cutover" {
   command = plan
-  variables {
-    provision_encrypted_storage            = true
-    use_encrypted_storage                  = true
-    encrypted_database_snapshot_identifier = "encrypted-final"
-    redis_migration_snapshot_name          = "redis-final"
-    encrypted_redis_auth_token             = "test-redis-auth-token-123"
-  }
+  variables { environment_name = "prod" }
   assert {
     condition     = local.active_database_address == "encrypted.db.example" && local.active_redis_endpoint == "encrypted.cache.example" && local.redis_auth_secrets[0].name == "REDIS_PASSWORD"
     error_message = "Cutover must switch both endpoints and inject Redis authentication together."
@@ -192,13 +325,13 @@ run "explicit_cutover" {
 
 run "reject_cutover_without_copies" {
   command = plan
-  variables { use_encrypted_storage = true }
+  variables { provision_encrypted_storage = false }
   expect_failures = [var.use_encrypted_storage]
 }
 
 run "reject_missing_restore_inputs" {
   command = plan
-  variables { provision_encrypted_storage = true }
+  variables { encrypted_database_snapshot_identifier = null }
   expect_failures = [var.provision_encrypted_storage]
 }
 
@@ -226,12 +359,22 @@ run "reject_unencrypted_database_snapshot" {
 run "suspended_staging_has_no_ingress_or_tasks" {
   command = plan
   variables {
-    staging_enabled          = false
-    api_certificate_arn      = null
-    api_domain_name          = null
-    api_desired_count        = 6
-    worker_desired_count     = 2
-    mem9_source_api_base_url = "http://legacy-upstream.example/v1alpha2/mem9s"
+    staging_enabled             = false
+    provision_encrypted_storage = false
+    use_encrypted_storage       = false
+    api_certificate_arn         = null
+    api_domain_name             = null
+    api_desired_count           = 6
+    worker_desired_count        = 2
+    mem9_source_api_base_url    = "http://legacy-upstream.example/v1alpha2/mem9s"
+  }
+  assert {
+    condition     = length(aws_db_instance.mysql_encrypted) == 0 && length(aws_elasticache_replication_group.redis_encrypted) == 0
+    error_message = "An ordinary release must not create or replace storage."
+  }
+  assert {
+    condition     = local.active_database_address == aws_db_instance.mysql.address && local.active_redis_endpoint == aws_elasticache_replication_group.redis.primary_endpoint_address && length(local.redis_auth_secrets) == 0
+    error_message = "Default rollout must retain both original endpoints."
   }
   assert {
     condition     = length(aws_lb_listener.https) == 0 && length(aws_vpc_security_group_ingress_rule.alb_https_in) == 0 && aws_ecs_service.api.desired_count == 0 && aws_ecs_service.worker.desired_count == 0

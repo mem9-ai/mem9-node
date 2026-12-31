@@ -10,7 +10,6 @@ function createService(mode: AppConfig['goVerify']['mode'] = 'remote') {
     goVerify: {
       mode,
       baseUrl: 'https://mem9.example.test/',
-      sharedSecret: 'test-secret',
       timeoutMs: 3000,
     },
   } as AppConfig);

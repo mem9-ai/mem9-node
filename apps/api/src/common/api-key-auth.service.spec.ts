@@ -86,6 +86,13 @@ describe('ApiKeyAuthService', () => {
       expect(ctx.repository.ensureApiKeySubject).not.toHaveBeenCalled();
     });
 
+    it('does not provision a subject for an unexpected verifier verdict', async () => {
+      const ctx = setup({ verifyStatus: 'UNKNOWN' as never });
+      const error = await captureError(ctx.authenticate());
+      expect(error.statusCode).toBe(503);
+      expect(ctx.repository.recordVerifiedApiKeySubject).not.toHaveBeenCalled();
+    });
+
     it('negative-caches an invalid key for 60 seconds', async () => {
       const ctx = setup({ verifyStatus: 'INVALID' });
 

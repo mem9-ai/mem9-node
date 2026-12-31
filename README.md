@@ -39,10 +39,9 @@ Run the local Go API with a valid key; `GO_VERIFY_MODE=noop` is no longer suppor
 Only development/test loopback endpoints may use HTTP. Deployed and external
 upstreams require HTTPS even if `UPSTREAM_HTTPS_REQUIRED=false` is supplied.
 
-Explicitly supply `DATABASE_URL`, `APP_PEPPER`, and `GO_INTERNAL_SHARED_SECRET`
-in the application environment; there are no credential fallbacks. Production
-rejects the example database credentials, development pepper, and placeholder
-secrets. Keep existing valid deployment credentials unchanged, especially
+Supply `DATABASE_URL` and `APP_PEPPER` explicitly. Production rejects the
+example database credentials, development pepper and example queue key.
+Keep existing valid deployment credentials unchanged, especially
 `APP_PEPPER`, which determines ownership of existing reports. Check both API and
 worker configuration before deploying stricter validation. `pnpm dev` and
 `pnpm seed` load a local `.env` when present (exported variables take precedence).

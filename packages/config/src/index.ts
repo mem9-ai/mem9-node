@@ -153,7 +153,6 @@ const envSchema = z
     GO_VERIFY_MODE: z.literal('remote').default('remote'),
     GO_VERIFY_BASE_URL: z.string().url().default('http://127.0.0.1:8080'),
     GO_VERIFY_TIMEOUT_MS: z.coerce.number().int().positive().default(3000),
-    GO_INTERNAL_SHARED_SECRET: z.string().min(8),
     QUEUE_CREDENTIAL_KEYRING: z.preprocess(
       emptyStringToUndefined,
       z.string().optional(),
@@ -212,17 +211,6 @@ const envSchema = z
         code: z.ZodIssueCode.custom,
         message: 'Production requires an explicit non-default APP_PEPPER',
         path: ['APP_PEPPER'],
-      });
-    }
-    if (
-      env.NODE_ENV === 'production' &&
-      ['local-secret', 'replace-me', 'replace-with-strong-internal-shared-secret'].includes(env.GO_INTERNAL_SHARED_SECRET)
-    ) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        message:
-          'Production requires an explicit non-default GO_INTERNAL_SHARED_SECRET',
-        path: ['GO_INTERNAL_SHARED_SECRET'],
       });
     }
     if (env.NODE_ENV === 'production') {
@@ -331,7 +319,6 @@ export interface AppConfig {
     mode: AppEnv['GO_VERIFY_MODE'];
     baseUrl: string;
     timeoutMs: number;
-    sharedSecret: string;
   };
   sqs: {
     waitTimeSeconds: number;
@@ -416,7 +403,6 @@ export function loadConfig(
       mode: env.GO_VERIFY_MODE,
       baseUrl: env.GO_VERIFY_BASE_URL,
       timeoutMs: env.GO_VERIFY_TIMEOUT_MS,
-      sharedSecret: env.GO_INTERNAL_SHARED_SECRET,
     },
     sqs: {
       waitTimeSeconds: env.SQS_WAIT_TIME_SECONDS,

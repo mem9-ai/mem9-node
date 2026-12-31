@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, Param, Post, Put, Query, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, Post, Put, Query } from '@nestjs/common';
 import {
   ApiBadGatewayResponse,
   ApiBadRequestResponse,
@@ -18,8 +18,6 @@ import type {
   MarkSessionMessageResponse,
 } from '@mem9/contracts';
 
-import { ApiKeyGuard } from '../common/api-key.guard';
-import { RateLimitGuard } from '../common/rate-limit.guard';
 import { CurrentContext } from '../common/request-context';
 import type { Mem9RequestContext } from '../common/request-context';
 import { CreateMemoryAnalysisReportDto } from '../dto/create-memory-analysis-report.dto';
@@ -44,7 +42,6 @@ import { MemoryAnalysisService } from './memory-analysis.service';
   description: 'MEM9 API key forwarded by the browser; this service stores only its fingerprint.',
 })
 @Controller('v1/memory-analysis')
-@UseGuards(ApiKeyGuard, RateLimitGuard)
 export class MemoryAnalysisController {
   public constructor(private readonly service: MemoryAnalysisService) {}
 

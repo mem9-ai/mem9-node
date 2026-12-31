@@ -54,10 +54,12 @@ resource "aws_s3_bucket_lifecycle_configuration" "analysis_payloads" {
 }
 
 resource "aws_sqs_queue" "analysis_batch_dlq" {
-  name = "${var.name_prefix}-analysis-batch-dlq"
+  sqs_managed_sse_enabled = true
+  name                    = "${var.name_prefix}-analysis-batch-dlq"
 }
 
 resource "aws_sqs_queue" "analysis_batch" {
+  sqs_managed_sse_enabled    = true
   name                       = "${var.name_prefix}-analysis-batch"
   visibility_timeout_seconds = 60
   redrive_policy = jsonencode({
@@ -67,10 +69,12 @@ resource "aws_sqs_queue" "analysis_batch" {
 }
 
 resource "aws_sqs_queue" "analysis_llm_dlq" {
-  name = "${var.name_prefix}-analysis-llm-dlq"
+  sqs_managed_sse_enabled = true
+  name                    = "${var.name_prefix}-analysis-llm-dlq"
 }
 
 resource "aws_sqs_queue" "analysis_llm" {
+  sqs_managed_sse_enabled    = true
   name                       = "${var.name_prefix}-analysis-llm"
   visibility_timeout_seconds = 60
   redrive_policy = jsonencode({

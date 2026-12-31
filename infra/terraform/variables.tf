@@ -126,6 +126,10 @@ variable "use_encrypted_storage" {
     condition     = !var.use_encrypted_storage || var.provision_encrypted_storage
     error_message = "Cannot switch to encrypted storage before provisioning it."
   }
+  validation {
+    condition     = !local.deployment_enabled || var.use_encrypted_storage
+    error_message = "Production and enabled staging must use encrypted RDS and Redis. Only suspended staging may retain the original endpoints."
+  }
 }
 
 variable "encrypted_database_snapshot_identifier" {
