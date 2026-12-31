@@ -58,10 +58,6 @@ resource "aws_ecs_task_definition" "api" {
           valueFrom = "${aws_secretsmanager_secret.app.arn}:APP_PEPPER::"
         },
         {
-          name      = "GO_INTERNAL_SHARED_SECRET"
-          valueFrom = "${aws_secretsmanager_secret.app.arn}:GO_INTERNAL_SHARED_SECRET::"
-        },
-        {
           name      = "QUEUE_CREDENTIAL_KEYRING"
           valueFrom = "${aws_secretsmanager_secret.app.arn}:QUEUE_CREDENTIAL_KEYRING::"
         },
@@ -167,10 +163,6 @@ resource "aws_ecs_task_definition" "worker" {
         {
           name      = "APP_PEPPER"
           valueFrom = "${aws_secretsmanager_secret.app.arn}:APP_PEPPER::"
-        },
-        {
-          name      = "GO_INTERNAL_SHARED_SECRET"
-          valueFrom = "${aws_secretsmanager_secret.app.arn}:GO_INTERNAL_SHARED_SECRET::"
         },
         {
           name      = "QUEUE_CREDENTIAL_KEYRING"

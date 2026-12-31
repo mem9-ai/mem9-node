@@ -77,6 +77,14 @@ export class ApiKeyAuthService {
       });
     }
 
+    // Only a positive upstream decision may create a local subject.
+    if (result.status !== 'ACTIVE') {
+      throw new AppError('API key verification is unavailable', {
+        statusCode: 503,
+        code: 'API_KEY_VERIFY_UNAVAILABLE',
+      });
+    }
+
     const verifiedSubject = await this.repository.recordVerifiedApiKeySubject(
       input.fingerprint,
       result.verifiedAt,

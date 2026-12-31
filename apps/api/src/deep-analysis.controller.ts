@@ -1,12 +1,10 @@
-import { Body, Controller, Delete, Get, HttpCode, Param, Post, Query, Res, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, Param, Post, Query, Res } from '@nestjs/common';
 import { ApiHeader, ApiOperation, ApiTags } from '@nestjs/swagger';
 import type { FastifyReply } from 'fastify';
 
 import { DeepAnalysisService } from './deep-analysis.service';
-import { ApiKeyGuard } from './common/api-key.guard';
 import { CurrentContext } from './common/request-context';
 import type { Mem9RequestContext } from './common/request-context';
-import { RateLimitGuard } from './common/rate-limit.guard';
 import { CreateDeepAnalysisReportDto } from './dto/create-deep-analysis-report.dto';
 import { ListDeepAnalysisReportsDto } from './dto/list-deep-analysis-reports.dto';
 
@@ -17,7 +15,6 @@ import { ListDeepAnalysisReportsDto } from './dto/list-deep-analysis-reports.dto
   description: 'MEM9 API key forwarded by the browser; this service stores only its fingerprint.',
 })
 @Controller('v1/deep-analysis')
-@UseGuards(ApiKeyGuard, RateLimitGuard)
 export class DeepAnalysisController {
   public constructor(private readonly service: DeepAnalysisService) {}
 

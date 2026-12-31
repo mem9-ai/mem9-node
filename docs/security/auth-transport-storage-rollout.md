@@ -45,11 +45,17 @@ No claim of live exploitation, production remediation, or scanner closure is mad
 The Go server's inspected `/v1alpha2/status` handler authenticates the supplied
 `X-API-Key` against its control-plane state. It does not define a shared-secret
 header. This patch therefore does not invent a header or claim mutual service
-authentication. The existing `GO_INTERNAL_SHARED_SECRET` configuration is retained
-for compatibility; any requirement for service-to-service authentication must be
-agreed with the Go API owner and implemented on both sides.
+authentication. New task definitions omit `GO_INTERNAL_SHARED_SECRET`. Older task
+revisions still need its bundle entry at startup. Keep that entry until those
+rollback targets have retired.
 
 ## Application rollout
+
+The global Nest guard authenticates each controller request before charging
+its tenant quota. Only the two health probe handlers opt out. A fresh ACTIVE
+response from the upstream service authorizes local subject creation. A pending
+or disabled local subject remains blocked. During rollout, check both probes,
+a protected route without credentials, and a valid request charged exactly once.
 
 1. Existing `.env` files with `GO_VERIFY_MODE=noop` must change to `remote` and
    point at a real verifier. Tests inject mocks rather than bypass authentication.
@@ -84,6 +90,8 @@ Do not re-enable either gate until all of these are ready:
   covering it in `ap-southeast-1`. The currently issued production certificate
   covers only `napi.mem9.ai`; this account has no `mem9.ai` Route53 hosted zone.
 - HTTPS source and verifier endpoints, plus current runtime secrets/keyring.
+- Verified encrypted database and Redis restores with both storage flags enabled,
+  Redis AUTH, S3 transport controls and encryption on all queues and DLQs.
 - Explicitly reviewed `staging_enabled=true`, `api_domain_name`, and
   `api_certificate_arn` variables. The health check uses the certificate-covered
   HTTPS hostname, never a raw ALB DNS name and never `curl -k`.
@@ -99,18 +107,20 @@ reviewed infrastructure plan against the existing environment state before the
 normal application release. Keep state/plan artifacts private because they
 contain secrets. Never initialize an empty state for an existing environment.
 
-For the first infrastructure plan keep both migration flags false. Expect only
-the reviewed S3 controls and removal of port-80 ingress/listener, plus approved
-task-definition configuration changes. Existing RDS/Redis endpoints, identifiers,
-and data must remain unchanged. Verify existing S3 encryption/public-access
-settings before managing/importing those resources; preserve any additional
-controls or policies not represented by this provider version. Production already
-uses port 443; confirm consumers do not rely on HTTP redirects before closing 80.
+Production and enabled staging require both `provision_encrypted_storage`
+and `use_encrypted_storage`. Keep the protected snapshot identifiers and Redis
+token aligned with the existing encrypted resources. A release that would
+change storage, downgrade encryption, or replace a queue requires investigation
+before proceeding. Verify managed encryption on both queues and both DLQs.
 
-Do not report the compound storage finding fixed at this stage. The old RDS and
-Redis resources remain unencrypted until the following migration is completed.
+Suspended staging can prepare encrypted copies with the cutover flag off.
+It must stay suspended until both endpoints are validated and switched.
+Account for original stores and snapshots separately under the retention policy.
 
 ## Data-preserving migration window
+
+The pre-cutover steps below apply to suspended staging only.
+Keep both flags enabled throughout production maintenance.
 
 Keep migration inputs in the repository Actions secret
 `STORAGE_PROTECTION_TF_VARS` as a JSON object. The production workflow writes it
@@ -192,21 +202,17 @@ and [ElastiCache](https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/at-res
 
 ## Rollback boundary
 
-Before new writes are admitted, keep ingress closed and switch both endpoints
-back to the original stores with matching task revisions. Keep provisioning true
-so the encrypted copies and the Redis secret remain available. Start the original
-clients, validate, then reopen ingress.
-
-After any new write reaches the encrypted stores, **do not simply flip the flag
-back**: the old database/cache are stale. Freeze writes again and reconcile/replay
-the new data, or fix forward. A rollback that silently loses accepted writes is
-not acceptable. Task-definition rollback alone cannot reverse database-secret
-endpoint changes safely.
+If validation fails before staging accepts writes, keep it suspended and
+preserve both copies while resolving the failure. After any new write to an
+encrypted store, the original copy is stale. Freeze writes and reconcile data
+or fix forward. Keep production on encrypted endpoints even when rolling back
+an application revision. Verify that the selected revision uses the current
+endpoints and compatible credentials before starting it.
 
 ## Validation and closure
 
 Local checks cover authentication/revocation, HTTPS restrictions, typechecking,
-builds, and mocked Terraform plans for default, restore, cutover, invalid inputs,
+builds, and mocked Terraform plans for restore, cutover, invalid inputs,
 unencrypted snapshot rejection, and suspended staging. Mock tests never contact
 AWS and do not prove restore/data integrity or a zero-downtime migration.
 

@@ -17,7 +17,7 @@ that a production rotation has occurred.
 | `QWEN_API_KEY` | Rotate at least every 90 days using the provider's credential controls; deploy the replacement before revocation when no exposure is suspected. | Revoke at the provider, replace and check for unauthorized usage. |
 | `REDIS_PASSWORD` (when enabled) | Rotate at least every 90 days using the Redis supported credential overlap, then require only the new token after all clients move. Keep AUTH/TLS enforced. | Revoke compromised access and coordinate all clients; do not fall back to passwordless Redis. |
 | `APP_PEPPER` | Review every 90 days; rotation requires a separately tested fingerprint/data migration. Never blindly replace: this changes tenant-derived identifiers. Track any overdue migration with the security owner. | Contain access, assess affected identifiers and execute a reviewed migration/revocation plan. |
-| `GO_INTERNAL_SHARED_SECRET` | Legacy startup/rollback dependency only; current upstream verification uses the tenant API key. Track staged removal from config, task injection and the bundle after the rollback baseline no longer needs it. Do not create new consumers. | Replace if exposed while legacy revisions can still require it; otherwise retire after checking rollback dependencies. |
+| `GO_INTERNAL_SHARED_SECRET` | New tasks omit this legacy field. Preserve its bundle entry until every rollback target can start without it, then retire the entry and Terraform input. Do not create new consumers. | Replace if exposed while legacy revisions can still require it; otherwise retire after checking rollback dependencies. |
 
 `SENTRY_DSN` is an ingestion identifier, not the Sentry upload credential.
 `SENTRY_AUTH_TOKEN` remains an empty compatibility entry; do not reintroduce a
@@ -29,8 +29,8 @@ bundle field before deployment.
 
 1. Verify the current production keyring without printing it: all key IDs are
    unique, all values decode to independent random 32-byte keys, and none contain
-   the published all-zero development example. Production startup rejects the
-   example under **any** key ID, including decryption-only IDs. This blocklist
+   the published all-zero development example. Terraform checks enabled deployments before publishing the bundle.
+   Production startup independently rejects the example under **any** key ID, including decryption-only IDs. This blocklist
    does not prove entropy: generate keys with a cryptographically secure RNG.
 2. Generate a new key and unused key ID in a protected session. Update the
    dedicated GitHub `QUEUE_CREDENTIAL_KEYRING` secret and the matching Terraform

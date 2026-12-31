@@ -18,6 +18,7 @@ import {
   TaxonomyCacheService,
 } from '@mem9/shared';
 import { ValidationPipe } from '@nestjs/common';
+import { APP_GUARD } from '@nestjs/core';
 import {
   FastifyAdapter,
   type NestFastifyApplication,
@@ -28,6 +29,7 @@ import request from 'supertest';
 
 import { AnalysisJobsController } from './analysis-jobs.controller';
 import { AnalysisJobsService } from './analysis-jobs.service';
+import { ApiAccessGuard } from './common/api-access.guard';
 import { ApiKeyAuthService } from './common/api-key-auth.service';
 import { ApiKeyGuard } from './common/api-key.guard';
 import { AppExceptionFilter } from './common/app-exception.filter';
@@ -502,6 +504,7 @@ describe('analysis jobs integration', () => {
       controllers: [AnalysisJobsController],
       providers: [
         AnalysisJobsService,
+        { provide: APP_GUARD, useClass: ApiAccessGuard },
         ApiKeyGuard,
         ApiKeyAuthService,
         RateLimitGuard,
@@ -563,7 +566,6 @@ describe('analysis jobs integration', () => {
               mode: 'remote',
               baseUrl: 'http://127.0.0.1:8080',
               timeoutMs: 3000,
-              sharedSecret: 'test-secret',
             },
             sqs: {
               waitTimeSeconds: 10,

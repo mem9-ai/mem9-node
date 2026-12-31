@@ -1,9 +1,7 @@
-import { Body, Controller, Get, Param, ParseIntPipe, Post, Put, Query, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Param, ParseIntPipe, Post, Put, Query } from '@nestjs/common';
 import { ApiHeader, ApiOperation, ApiTags } from '@nestjs/swagger';
 
 import { AnalysisJobsService } from './analysis-jobs.service';
-import { ApiKeyGuard } from './common/api-key.guard';
-import { RateLimitGuard } from './common/rate-limit.guard';
 import { CurrentContext } from './common/request-context';
 import type { Mem9RequestContext } from './common/request-context';
 import { CreateAnalysisJobDto } from './dto/create-analysis-job.dto';
@@ -17,7 +15,6 @@ import { UploadAnalysisBatchDto } from './dto/upload-analysis-batch.dto';
   description: 'MEM9 API key forwarded by the browser; this service stores only its fingerprint.',
 })
 @Controller('v1')
-@UseGuards(ApiKeyGuard, RateLimitGuard)
 export class AnalysisJobsController {
   public constructor(private readonly service: AnalysisJobsService) {}
 

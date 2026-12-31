@@ -11,26 +11,27 @@ import {
   TaxonomyCacheService,
 } from '@mem9/shared';
 import { Module } from '@nestjs/common';
-import { APP_INTERCEPTOR } from '@nestjs/core';
+import { APP_GUARD, APP_INTERCEPTOR } from '@nestjs/core';
 import { SentryModule } from '@sentry/nestjs/setup';
 import { LoggerModule } from 'nestjs-pino';
 
 import { AnalysisJobsController } from './analysis-jobs.controller';
 import { AnalysisJobsService } from './analysis-jobs.service';
+import { ApiAccessGuard } from './common/api-access.guard';
 import { ApiKeyAuthService } from './common/api-key-auth.service';
 import { ApiKeyGuard } from './common/api-key.guard';
 import { HealthService } from './common/health.service';
 import { RateLimitGuard } from './common/rate-limit.guard';
 import { RequestAuditInterceptor } from './common/request-audit.interceptor';
 import { DeepAnalysisDuplicateOpsService } from './deep-analysis-duplicate-ops.service';
+import { DeepAnalysisRecoveryService } from './deep-analysis-recovery.service';
 import { DeepAnalysisSourcePreparationService } from './deep-analysis-source-preparation.service';
 import { DeepAnalysisController } from './deep-analysis.controller';
 import { DeepAnalysisService } from './deep-analysis.service';
-import { DeepAnalysisRecoveryService } from './deep-analysis-recovery.service';
 import { HealthController } from './health.controller';
 import { Mem9SourceService } from './mem9-source.service';
-import { MemoryAnalysisController } from './memory-analysis/memory-analysis.controller';
 import { MemoryAnalysisReportCleanupService } from './memory-analysis/memory-analysis-report-cleanup.service';
+import { MemoryAnalysisController } from './memory-analysis/memory-analysis.controller';
 import { MemoryAnalysisService } from './memory-analysis/memory-analysis.service';
 import { UserProfileController } from './user-profile.controller';
 import { UserProfileService } from './user-profile.service';
@@ -90,6 +91,7 @@ const appConfig = loadConfig();
     MemoryAnalysisReportCleanupService,
     MemoryAnalysisService,
     UserProfileService,
+    { provide: APP_GUARD, useClass: ApiAccessGuard },
     ApiKeyGuard,
     ApiKeyAuthService,
     RateLimitGuard,

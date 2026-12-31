@@ -14,7 +14,6 @@ describe('loadConfig', () => {
       'http://127.0.0.1:4566/000000000000/analysis-llm',
     SQS_ANALYSIS_LLM_DLQ_URL:
       'http://127.0.0.1:4566/000000000000/analysis-llm-dlq',
-    GO_INTERNAL_SHARED_SECRET: 'local-secret',
   } satisfies NodeJS.ProcessEnv;
 
   const productionEnv = {
@@ -24,7 +23,6 @@ describe('loadConfig', () => {
     REDIS_PASSWORD: 'production-cache-password',
     DATABASE_URL: 'mysql://service:existing-password@db.internal:3306/mem9',
     APP_PEPPER: 'existing-production-pepper-1234567890',
-    GO_INTERNAL_SHARED_SECRET: 'existing-production-shared-secret',
     QUEUE_CREDENTIAL_KEYRING: JSON.stringify({
       encryption_kid: 'k1',
       encryption_keys: { k1: Buffer.alloc(32, 7).toString('base64') },
@@ -33,7 +31,7 @@ describe('loadConfig', () => {
     GO_VERIFY_BASE_URL: 'https://api.mem9.example',
   } satisfies NodeJS.ProcessEnv;
 
-  it.each(['DATABASE_URL', 'APP_PEPPER', 'GO_INTERNAL_SHARED_SECRET'] as const)(
+  it.each(['DATABASE_URL', 'APP_PEPPER'] as const)(
     'requires explicit %s in every environment',
     (key) => {
       for (const NODE_ENV of ['development', 'test', 'production']) {
@@ -50,9 +48,6 @@ describe('loadConfig', () => {
     ['APP_PEPPER', 'local-dev-pepper-1234567890'],
     ['APP_PEPPER', 'replace-with-32-char-random-secret'],
     ['APP_PEPPER', 'replace-with-32-plus-char-random-secret'],
-    ['GO_INTERNAL_SHARED_SECRET', 'local-secret'],
-    ['GO_INTERNAL_SHARED_SECRET', 'replace-me'],
-    ['GO_INTERNAL_SHARED_SECRET', 'replace-with-strong-internal-shared-secret'],
     ['DATABASE_URL', baseEnv.DATABASE_URL],
     ['DATABASE_URL', 'mysql://mem9:mem9@db.internal:3306/production'],
     ['DATABASE_URL', 'mysql://%6dem9:%6dem9@db.internal:3306/production'],
@@ -64,9 +59,7 @@ describe('loadConfig', () => {
     const config = loadConfig(productionEnv);
     expect(config.app.pepper).toBe(productionEnv.APP_PEPPER);
     expect(config.database.url).toBe(productionEnv.DATABASE_URL);
-    expect(config.goVerify.sharedSecret).toBe(
-      productionEnv.GO_INTERNAL_SHARED_SECRET,
-    );
+    expect(config.goVerify).not.toHaveProperty('sharedSecret');
   });
 
   it('allows explicitly configured local development credentials', () => {
