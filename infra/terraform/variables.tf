@@ -257,18 +257,6 @@ variable "go_internal_shared_secret" {
 variable "queue_credential_keyring" {
   type      = string
   sensitive = true
-
-  # Check before publishing AWSCURRENT, including keys retained for decryption.
-  # The application also enforces the full keyring schema on startup.
-  validation {
-    condition = !local.deployment_enabled || try(
-      contains(keys(jsondecode(var.queue_credential_keyring).encryption_keys), jsondecode(var.queue_credential_keyring).encryption_kid) &&
-      alltrue([for key in values(jsondecode(var.queue_credential_keyring).encryption_keys) :
-        can(regex("^[A-Za-z0-9+/]{43}=$", key)) && !can(regex("^A{43}=$", key))
-      ]), false
-    )
-    error_message = "Supply a queue keyring with an active key and no all-zero example keys, including inactive keys."
-  }
 }
 
 variable "sentry_dsn" {

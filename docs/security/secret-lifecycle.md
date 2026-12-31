@@ -29,7 +29,7 @@ bundle field before deployment.
 
 1. Verify the current production keyring without printing it: all key IDs are
    unique, all values decode to independent random 32-byte keys, and none contain
-   the published all-zero development example. Terraform checks enabled deployments before publishing the bundle.
+   the published all-zero development example. Terraform validates the entire keyring before publishing the bundle.
    Production startup independently rejects the example under **any** key ID, including decryption-only IDs. This blocklist
    does not prove entropy: generate keys with a cryptographically secure RNG.
 2. Generate a new key and unused key ID in a protected session. Update the

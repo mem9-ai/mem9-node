@@ -139,7 +139,7 @@ run "reject_zero_active_key" {
       encryption_keys = { renamed = base64encode(join("", [for i in range(32) : "\u0000"])) }
     })
   }
-  expect_failures = [var.queue_credential_keyring]
+  expect_failures = [aws_secretsmanager_secret_version.app]
 }
 
 run "reject_zero_retired_key" {
@@ -153,13 +153,89 @@ run "reject_zero_retired_key" {
       }
     })
   }
-  expect_failures = [var.queue_credential_keyring]
+  expect_failures = [aws_secretsmanager_secret_version.app]
 }
 
 run "reject_malformed_keyring" {
   command = plan
   variables { queue_credential_keyring = "invalid" }
-  expect_failures = [var.queue_credential_keyring]
+  expect_failures = [aws_secretsmanager_secret_version.app]
+}
+
+run "reject_invalid_retired_id" {
+  command = plan
+  variables {
+    queue_credential_keyring = jsonencode({
+      encryption_kid  = "current"
+      encryption_keys = { current = base64sha256("current"), "bad id" = base64sha256("old") }
+    })
+  }
+  expect_failures = [aws_secretsmanager_secret_version.app]
+}
+
+run "reject_duplicate_key_material" {
+  command = plan
+  variables {
+    queue_credential_keyring = jsonencode({
+      encryption_kid  = "current"
+      encryption_keys = { current = base64sha256("same"), old = base64sha256("same") }
+    })
+  }
+  expect_failures = [aws_secretsmanager_secret_version.app]
+}
+
+run "reject_noncanonical_base64" {
+  command = plan
+  variables {
+    queue_credential_keyring = jsonencode({
+      encryption_kid  = "current"
+      encryption_keys = { current = format("%sB=", substr(base64sha256("current"), 0, 42)) }
+    })
+  }
+  expect_failures = [aws_secretsmanager_secret_version.app]
+}
+
+run "reject_too_many_keys" {
+  command = plan
+  variables {
+    queue_credential_keyring = jsonencode({
+      encryption_kid  = "0"
+      encryption_keys = { for i in range(9) : tostring(i) => base64sha256(tostring(i)) }
+    })
+  }
+  expect_failures = [aws_secretsmanager_secret_version.app]
+}
+
+run "reject_missing_active_id" {
+  command = plan
+  variables {
+    queue_credential_keyring = jsonencode({
+      encryption_kid  = "current"
+      encryption_keys = { old = base64sha256("old") }
+    })
+  }
+  expect_failures = [aws_secretsmanager_secret_version.app]
+}
+
+run "reject_numeric_active_id" {
+  command = plan
+  variables {
+    queue_credential_keyring = jsonencode({
+      encryption_kid  = 1
+      encryption_keys = { "1" = base64sha256("first") }
+    })
+  }
+  expect_failures = [aws_secretsmanager_secret_version.app]
+}
+
+run "allow_key_rotation_overlap" {
+  command = plan
+  variables {
+    queue_credential_keyring = jsonencode({
+      encryption_kid  = "current"
+      encryption_keys = { current = base64sha256("current"), old = base64sha256("old") }
+    })
+  }
 }
 
 run "runtime_credentials_are_separate" {
